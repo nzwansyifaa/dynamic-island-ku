@@ -8,6 +8,7 @@ using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
+using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using DynamicIsland.Models;
 using DynamicIsland.Services;
@@ -27,6 +28,11 @@ public partial class MainWindow : Window
         Expanded
     }
 
+    private const double ExpandedWidth = 420;
+    private const double ExpandedHeight = 304;
+    private const string DefaultModel = "gemini-3.5-flash-lite";
+    private static readonly System.Windows.Media.Color DefaultAccentColor = System.Windows.Media.Color.FromRgb(0x94, 0xA3, 0xB8);
+
     private readonly SettingsService _settingsService;
     private readonly MediaService _mediaService;
     private readonly SystemStatusService _systemService;
@@ -44,6 +50,7 @@ public partial class MainWindow : Window
     private IslandState _state = IslandState.Compact;
     private TodoItem? _activeReminder;
     private CancellationTokenSource? _aiCts;
+    private ImageSource? _lastAccentThumbnail;
 
     private bool _isPinned;
     private bool _isDraggingMediaProgress;
@@ -69,7 +76,7 @@ public partial class MainWindow : Window
         _systemService.VolumeHudRequested += (_, snapshot) => ShowVolumeHud(snapshot);
         _systemService.PowerHudRequested += (_, snapshot) => ShowPowerHud(snapshot);
         _todoService.ReminderDue += (_, item) => ShowReminderHud(item);
-        _todoService.ItemsChanged += (_, _) => UpdateTodoBadges();
+        _todoService.ItemsChanged += (_, _) => UpdateTodoState();
 
         _clockTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
         _clockTimer.Tick += (_, _) => UpdateClock();
@@ -101,7 +108,7 @@ public partial class MainWindow : Window
         LoadSettingsIntoUI();
         UpdateClock();
         UpdateSystemUI(_systemService.Current);
-        UpdateTodoBadges();
+        UpdateTodoState();
         UpdateAiKeyUI();
     }
 
@@ -116,7 +123,6 @@ public partial class MainWindow : Window
 
     private void Window_SourceInitialized(object sender, EventArgs e)
     {
-        // Hide from Alt+Tab using WS_EX_TOOLWINDOW
         var hwnd = new WindowInteropHelper(this).Handle;
         int exStyle = GetWindowLong(hwnd, GwlExStyle);
         SetWindowLong(hwnd, GwlExStyle, exStyle | WsExToolWindow);
@@ -157,6 +163,42 @@ public partial class MainWindow : Window
             UpdatePinVisual();
             TransitionTo(IslandState.Compact);
             e.Handled = true;
+            return;
+        }
+
+        if (_state == IslandState.Expanded && !IsKeyboardFocusInsideInput())
+        {
+            switch (e.Key)
+            {
+                case Key.Left:
+                    StepTab(-1);
+                    e.Handled = true;
+                    break;
+                case Key.Right:
+                    StepTab(1);
+                    e.Handled = true;
+                    break;
+                case Key.D1:
+                case Key.NumPad1:
+                    SelectTabIndex(0);
+                    e.Handled = true;
+                    break;
+                case Key.D2:
+                case Key.NumPad2:
+                    SelectTabIndex(1);
+                    e.Handled = true;
+                    break;
+                case Key.D3:
+                case Key.NumPad3:
+                    SelectTabIndex(2);
+                    e.Handled = true;
+                    break;
+                case Key.D4:
+                case Key.NumPad4:
+                    SelectTabIndex(3);
+                    e.Handled = true;
+                    break;
+            }
         }
     }
 
@@ -182,6 +224,97 @@ public partial class MainWindow : Window
         Topmost = _settingsService.Settings.AlwaysOnTop;
         CtxTopmostItem.IsChecked = Topmost;
     }
+
+    #region Dynamic Accent Color
+    private void UpdateAccentFromThumbnail(ImageSource? thumbnail)
+    {
+        if (ReferenceEquals(thumbnail, _lastAccentThumbnail)) return;
+        _lastAccentThumbnail = thumbnail;
+
+        var accent = thumbnail is BitmapSource bmp
+            ? ExtractMutedAccentColor(bmp)
+            : DefaultAccentColor;
+
+        ApplyAccentColor(accent);
+    }
+
+    private static System.Windows.Media.Color ExtractMutedAccentColor(BitmapSource bitmap)
+    {
+        try
+        {
+            var scaled = new TransformedBitmap(bitmap, new ScaleTransform(
+                16.0 / Math.Max(1, bitmap.PixelWidth),
+                16.0 / Math.Max(1, bitmap.PixelHeight)));
+            var formatted = new FormatConvertedBitmap(scaled, PixelFormats.Bgra32, null, 0);
+            int width = formatted.PixelWidth;
+            int height = formatted.PixelHeight;
+            int stride = width * 4;
+            var pixels = new byte[stride * height];
+            formatted.CopyPixels(pixels, stride, 0);
+
+            double sumR = 0, sumG = 0, sumB = 0, weightSum = 0;
+            for (int i = 0; i < pixels.Length; i += 4)
+            {
+                byte b = pixels[i];
+                byte g = pixels[i + 1];
+                byte r = pixels[i + 2];
+                byte a = pixels[i + 3];
+                if (a < 180) continue;
+
+                int max = Math.Max(r, Math.Max(g, b));
+                int min = Math.Min(r, Math.Min(g, b));
+                double sat = max == 0 ? 0 : (max - min) / (double)max;
+                double luma = (0.299 * r + 0.587 * g + 0.114 * b) / 255.0;
+                if (luma < 0.12 || luma > 0.92) continue;
+
+                double w = 0.25 + sat;
+                sumR += r * w;
+                sumG += g * w;
+                sumB += b * w;
+                weightSum += w;
+            }
+
+            if (weightSum <= 0) return DefaultAccentColor;
+
+            double avgR = sumR / weightSum;
+            double avgG = sumG / weightSum;
+            double avgB = sumB / weightSum;
+
+            // Desaturate and lift slightly so the single accent stays calm & legible on dark UI
+            double gray = 0.299 * avgR + 0.587 * avgG + 0.114 * avgB;
+            double rOut = gray + (avgR - gray) * 0.45;
+            double gOut = gray + (avgG - gray) * 0.45;
+            double bOut = gray + (avgB - gray) * 0.45;
+
+            double outLuma = 0.299 * rOut + 0.587 * gOut + 0.114 * bOut;
+            if (outLuma < 145)
+            {
+                double lift = (145 - outLuma) * 0.85;
+                rOut += lift;
+                gOut += lift;
+                bOut += lift;
+            }
+
+            return System.Windows.Media.Color.FromRgb(
+                (byte)Math.Clamp(rOut, 95, 225),
+                (byte)Math.Clamp(gOut, 95, 225),
+                (byte)Math.Clamp(bOut, 95, 225));
+        }
+        catch
+        {
+            return DefaultAccentColor;
+        }
+    }
+
+    private void ApplyAccentColor(System.Windows.Media.Color accent)
+    {
+        var resources = System.Windows.Application.Current.Resources;
+        resources["AccentColor"] = accent;
+        resources["AccentBrush"] = new SolidColorBrush(accent);
+        resources["AccentTintBrush"] = new SolidColorBrush(System.Windows.Media.Color.FromArgb(0x28, accent.R, accent.G, accent.B));
+        resources["AccentBorderBrush"] = new SolidColorBrush(System.Windows.Media.Color.FromArgb(0x60, accent.R, accent.G, accent.B));
+    }
+    #endregion
 
     #region Tray Icon
     private void BuildTrayIcon()
@@ -225,16 +358,13 @@ public partial class MainWindow : Window
         g.SmoothingMode = Drawing.Drawing2D.SmoothingMode.AntiAlias;
         g.Clear(Drawing.Color.Transparent);
 
-        using var pillBrush = new Drawing.SolidBrush(Drawing.Color.FromArgb(255, 16, 16, 22));
-        using var borderPen = new Drawing.Pen(Drawing.Color.FromArgb(180, 255, 255, 255), 1.5f);
+        using var pillBrush = new Drawing.SolidBrush(Drawing.Color.FromArgb(255, 16, 16, 20));
         g.FillEllipse(pillBrush, 2, 8, 12, 16);
         g.FillEllipse(pillBrush, 18, 8, 12, 16);
         g.FillRectangle(pillBrush, 8, 8, 16, 16);
 
-        using var dotBrush = new Drawing.SolidBrush(Drawing.Color.FromArgb(255, 52, 211, 153));
-        g.FillEllipse(dotBrush, 8, 13, 6, 6);
-        using var ringBrush = new Drawing.SolidBrush(Drawing.Color.FromArgb(255, 96, 165, 250));
-        g.FillEllipse(ringBrush, 18, 13, 6, 6);
+        using var dotBrush = new Drawing.SolidBrush(Drawing.Color.FromArgb(255, 148, 163, 184));
+        g.FillEllipse(dotBrush, 9, 13, 6, 6);
 
         return Drawing.Icon.FromHandle(bmp.GetHicon());
     }
@@ -273,47 +403,30 @@ public partial class MainWindow : Window
     #region State & Smooth Morph Animations
     private double GetCompactWidth()
     {
-        double w = 188;
-        if (_mediaService.CurrentMedia.HasSession) w += 30;
-        if (_todoService.ActiveCount > 0) w += 38;
+        double w = 176;
+        if (_mediaService.CurrentMedia.HasSession) w += 28;
         if (!_systemService.Current.HasBattery) w -= 52;
-        return Math.Max(160, w);
-    }
-
-    private double GetExpandedHeight()
-    {
-        if (TabMedia.IsChecked == true) return 262;
-        if (TabTodo.IsChecked == true) return 352;
-        if (TabAi.IsChecked == true) return 392;
-        if (TabSystem.IsChecked == true) return 388;
-        return 262;
+        return Math.Max(140, w);
     }
 
     private void TransitionTo(IslandState nextState)
     {
         _state = nextState;
 
-        if (nextState != IslandState.VolumeHud && nextState != IslandState.PowerHud && nextState != IslandState.ReminderHud)
+        if (nextState is not (IslandState.VolumeHud or IslandState.PowerHud or IslandState.ReminderHud))
         {
             _hudAutoHideTimer.Stop();
         }
 
-        // Switch visible content layer
         CompactView.Visibility = nextState == IslandState.Compact ? Visibility.Visible : Visibility.Collapsed;
         VolumeHudView.Visibility = nextState == IslandState.VolumeHud ? Visibility.Visible : Visibility.Collapsed;
         PowerHudView.Visibility = nextState == IslandState.PowerHud ? Visibility.Visible : Visibility.Collapsed;
         ReminderHudView.Visibility = nextState == IslandState.ReminderHud ? Visibility.Visible : Visibility.Collapsed;
         ExpandedView.Visibility = nextState == IslandState.Expanded ? Visibility.Visible : Visibility.Collapsed;
 
-        // Rim accent for reminders
-        if (nextState == IslandState.ReminderHud)
-        {
-            IslandBorder.BorderBrush = new SolidColorBrush(System.Windows.Media.Color.FromArgb(0xAA, 0xFB, 0xBF, 0x24));
-        }
-        else
-        {
-            IslandBorder.BorderBrush = (System.Windows.Media.Brush)FindResource("IslandRimBrush");
-        }
+        IslandBorder.BorderBrush = nextState == IslandState.ReminderHud
+            ? (System.Windows.Media.Brush)FindResource("AccentBorderBrush")
+            : (System.Windows.Media.Brush)FindResource("IslandRimBrush");
 
         double targetWidth, targetHeight;
         bool isExpanding = false;
@@ -322,34 +435,33 @@ public partial class MainWindow : Window
         {
             case IslandState.Compact:
                 targetWidth = GetCompactWidth();
-                targetHeight = 40;
+                targetHeight = 38;
                 break;
             case IslandState.VolumeHud:
-                targetWidth = 276;
-                targetHeight = 48;
+                targetWidth = 264;
+                targetHeight = 44;
                 isExpanding = true;
                 break;
             case IslandState.PowerHud:
-                targetWidth = 290;
-                targetHeight = 56;
+                targetWidth = 276;
+                targetHeight = 52;
                 isExpanding = true;
                 break;
             case IslandState.ReminderHud:
-                targetWidth = 376;
-                targetHeight = 92;
+                targetWidth = 344;
+                targetHeight = 96;
                 isExpanding = true;
                 break;
             case IslandState.Expanded:
             default:
-                targetWidth = 426;
-                targetHeight = GetExpandedHeight();
+                targetWidth = ExpandedWidth;
+                targetHeight = ExpandedHeight;
                 isExpanding = true;
                 break;
         }
 
         AnimateIslandSize(targetWidth, targetHeight, isExpanding);
 
-        // Subtle fade-in for active view
         UIElement activeElement = nextState switch
         {
             IslandState.VolumeHud => VolumeHudView,
@@ -359,7 +471,7 @@ public partial class MainWindow : Window
             _ => CompactView
         };
 
-        var fade = new DoubleAnimation(0.0, 1.0, TimeSpan.FromMilliseconds(220))
+        var fade = new DoubleAnimation(0.0, 1.0, TimeSpan.FromMilliseconds(200))
         {
             EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut }
         };
@@ -368,22 +480,19 @@ public partial class MainWindow : Window
 
     private void AnimateIslandSize(double targetWidth, double targetHeight, bool springOut)
     {
-        var duration = TimeSpan.FromMilliseconds(springOut ? 340 : 260);
+        var duration = TimeSpan.FromMilliseconds(springOut ? 320 : 240);
         IEasingFunction easing = springOut
-            ? new BackEase { EasingMode = EasingMode.EaseOut, Amplitude = 0.16 }
+            ? new BackEase { EasingMode = EasingMode.EaseOut, Amplitude = 0.14 }
             : new CubicEase { EasingMode = EasingMode.EaseOut };
 
-        var widthAnim = new DoubleAnimation(targetWidth, duration) { EasingFunction = easing };
-        var heightAnim = new DoubleAnimation(targetHeight, duration) { EasingFunction = easing };
-
-        IslandBorder.BeginAnimation(WidthProperty, widthAnim);
-        IslandBorder.BeginAnimation(HeightProperty, heightAnim);
+        IslandBorder.BeginAnimation(WidthProperty, new DoubleAnimation(targetWidth, duration) { EasingFunction = easing });
+        IslandBorder.BeginAnimation(HeightProperty, new DoubleAnimation(targetHeight, duration) { EasingFunction = easing });
     }
 
     private void IslandBorder_SizeChanged(object sender, SizeChangedEventArgs e)
     {
         double h = IslandBorder.ActualHeight;
-        double radius = h <= 56 ? h / 2.0 : Math.Min(28, 20 + (h - 56) * 0.04);
+        double radius = h <= 52 ? h / 2.0 : 24;
         IslandBorder.CornerRadius = new CornerRadius(radius);
     }
 
@@ -414,6 +523,13 @@ public partial class MainWindow : Window
         }
     }
 
+    private void IslandBorder_PreviewMouseWheel(object sender, MouseWheelEventArgs e)
+    {
+        if (_state != IslandState.Expanded) return;
+        StepTab(e.Delta < 0 ? 1 : -1);
+        e.Handled = true;
+    }
+
     private bool IsKeyboardFocusInsideInput()
     {
         return TodoInputBox.IsKeyboardFocusWithin
@@ -421,6 +537,33 @@ public partial class MainWindow : Window
                || AiPromptBox.IsKeyboardFocusWithin
                || ApiKeyPasswordBox.IsKeyboardFocusWithin
                || ModelNameBox.IsKeyboardFocusWithin;
+    }
+    #endregion
+
+    #region Tab Navigation Helpers
+    private int GetCurrentTabIndex()
+    {
+        if (TabTodo.IsChecked == true) return 1;
+        if (TabAi.IsChecked == true) return 2;
+        if (TabSystem.IsChecked == true) return 3;
+        return 0;
+    }
+
+    private void SelectTabIndex(int index)
+    {
+        switch (index)
+        {
+            case 0: TabMedia.IsChecked = true; break;
+            case 1: TabTodo.IsChecked = true; break;
+            case 2: TabAi.IsChecked = true; break;
+            case 3: TabSystem.IsChecked = true; break;
+        }
+    }
+
+    private void StepTab(int delta)
+    {
+        int next = (GetCurrentTabIndex() + delta + 4) % 4;
+        SelectTabIndex(next);
     }
     #endregion
 
@@ -437,6 +580,8 @@ public partial class MainWindow : Window
     private void UpdateCompactMediaUI()
     {
         var media = _mediaService.CurrentMedia;
+        UpdateAccentFromThumbnail(media.HasSession ? media.Thumbnail : null);
+
         if (media.HasSession)
         {
             CompactIdleDot.Visibility = Visibility.Collapsed;
@@ -455,13 +600,13 @@ public partial class MainWindow : Window
             if (media.IsPlaying)
             {
                 _eqStoryboard?.Begin(this, true);
-                EqBar1.Fill = EqBar2.Fill = EqBar3.Fill = (System.Windows.Media.Brush)FindResource("AccentGreenBrush");
+                EqBar1.Opacity = EqBar2.Opacity = EqBar3.Opacity = 1.0;
             }
             else
             {
                 _eqStoryboard?.Stop(this);
                 EqBar1.Height = 4; EqBar2.Height = 6; EqBar3.Height = 4;
-                EqBar1.Fill = EqBar2.Fill = EqBar3.Fill = (System.Windows.Media.Brush)FindResource("TextSecondaryBrush");
+                EqBar1.Opacity = EqBar2.Opacity = EqBar3.Opacity = 0.45;
             }
         }
         else
@@ -474,63 +619,39 @@ public partial class MainWindow : Window
 
         if (_state == IslandState.Compact)
         {
-            AnimateIslandSize(GetCompactWidth(), 40, false);
+            AnimateIslandSize(GetCompactWidth(), 38, false);
         }
     }
 
     private void UpdateSystemUI(SystemStatusSnapshot snapshot)
     {
-        // Battery
         CompactBatteryPanel.Visibility = snapshot.HasBattery ? Visibility.Visible : Visibility.Collapsed;
         if (snapshot.HasBattery)
         {
             CompactBatteryText.Text = $"{snapshot.BatteryPercent}%";
-            double fillWidth = Math.Max(1.5, 11.0 * snapshot.BatteryPercent / 100.0);
-            CompactBatteryFill.Width = fillWidth;
-
-            var colorHex = snapshot.IsCharging
-                ? "#34D399"
-                : snapshot.BatteryPercent <= 20
-                    ? "#F87171"
-                    : snapshot.BatteryPercent <= 40
-                        ? "#FBBF24"
-                        : "#F5F5F7";
-
-            CompactBatteryFill.Background = new SolidColorBrush(
-                (System.Windows.Media.Color)System.Windows.Media.ColorConverter.ConvertFromString(colorHex));
+            CompactBatteryFill.Width = Math.Max(1.5, 11.0 * snapshot.BatteryPercent / 100.0);
             CompactChargingBolt.Visibility = snapshot.IsPluggedIn ? Visibility.Visible : Visibility.Collapsed;
 
             SysBatteryPercentText.Text = $"{snapshot.BatteryPercent}%";
-            SysBatteryPercentText.Foreground = new SolidColorBrush(
-                (System.Windows.Media.Color)System.Windows.Media.ColorConverter.ConvertFromString(colorHex));
-
             if (snapshot.IsCharging)
-            {
-                SysBatteryStatusText.Text = "Sedang mengisi daya";
-            }
+                SysBatteryStatusText.Text = "Mengisi daya";
             else if (snapshot.IsPluggedIn)
-            {
-                SysBatteryStatusText.Text = "Terhubung ke daya";
-            }
+                SysBatteryStatusText.Text = "Terhubung daya";
             else if (snapshot.BatteryLifeMinutes.HasValue)
             {
                 int hrs = snapshot.BatteryLifeMinutes.Value / 60;
                 int mins = snapshot.BatteryLifeMinutes.Value % 60;
-                SysBatteryStatusText.Text = hrs > 0 ? $"Sisa ±{hrs}j {mins}m" : $"Sisa ±{mins} menit";
+                SysBatteryStatusText.Text = hrs > 0 ? $"Sisa ±{hrs}j {mins}m" : $"Sisa ±{mins}m";
             }
             else
-            {
                 SysBatteryStatusText.Text = "Mode baterai";
-            }
         }
         else
         {
             SysBatteryPercentText.Text = "AC";
-            SysBatteryPercentText.Foreground = (System.Windows.Media.Brush)FindResource("AccentBlueBrush");
-            SysBatteryStatusText.Text = "Terhubung ke listrik";
+            SysBatteryStatusText.Text = "Terhubung listrik";
         }
 
-        // Volume sliders & labels
         _updatingVolumeSliders = true;
         MediaVolumeSlider.Value = snapshot.IsMuted ? 0 : snapshot.VolumePercent;
         SysVolumeSlider.Value = snapshot.IsMuted ? 0 : snapshot.VolumePercent;
@@ -538,10 +659,7 @@ public partial class MainWindow : Window
         SysVolumeText.Text = snapshot.IsMuted ? "Mute" : $"{snapshot.VolumePercent}%";
         _updatingVolumeSliders = false;
 
-        var volStroke = snapshot.IsMuted
-            ? (System.Windows.Media.Brush)FindResource("AccentRedBrush")
-            : (System.Windows.Media.Brush)FindResource("TextSecondaryBrush");
-        MediaVolumeIcon.Stroke = volStroke;
+        MediaVolumeIcon.Opacity = snapshot.IsMuted ? 0.45 : 1.0;
     }
 
     private void ShowVolumeHud(SystemStatusSnapshot snapshot)
@@ -550,12 +668,8 @@ public partial class MainWindow : Window
         if (_state == IslandState.Expanded || _state == IslandState.ReminderHud) return;
 
         HudVolumeText.Text = snapshot.IsMuted ? "Mute" : $"{snapshot.VolumePercent}%";
-        double barMax = 172.0;
-        HudVolumeFill.Width = snapshot.IsMuted ? 0 : Math.Max(0, barMax * snapshot.VolumePercent / 100.0);
-        HudVolumeFill.Background = snapshot.IsMuted
-            ? (System.Windows.Media.Brush)FindResource("AccentRedBrush")
-            : (System.Windows.Media.Brush)FindResource("TextPrimaryBrush");
-        HudVolumeIcon.Stroke = HudVolumeFill.Background;
+        HudVolumeFill.Width = snapshot.IsMuted ? 0 : Math.Max(0, 160.0 * snapshot.VolumePercent / 100.0);
+        HudVolumeIcon.Opacity = snapshot.IsMuted ? 0.45 : 1.0;
 
         if (_state != IslandState.VolumeHud)
         {
@@ -572,30 +686,13 @@ public partial class MainWindow : Window
         if (!_settingsService.Settings.ShowPowerHud) return;
         if (_state == IslandState.Expanded || _state == IslandState.ReminderHud) return;
 
-        if (snapshot.IsPluggedIn)
-        {
-            HudPowerTitle.Text = "Mengisi Daya";
-            HudPowerSubtitle.Text = "Adapter daya terhubung";
-            HudPowerPercent.Text = $"{snapshot.BatteryPercent}%";
-            HudPowerPercent.Foreground = (System.Windows.Media.Brush)FindResource("AccentGreenBrush");
-            HudPowerBolt.Fill = (System.Windows.Media.Brush)FindResource("AccentGreenBrush");
-            HudPowerIconBg.Background = new SolidColorBrush(System.Windows.Media.Color.FromArgb(0x28, 0x34, 0xD3, 0x99));
-        }
-        else
-        {
-            HudPowerTitle.Text = "Mode Baterai";
-            HudPowerSubtitle.Text = "Adapter dilepas";
-            HudPowerPercent.Text = $"{snapshot.BatteryPercent}%";
-            var color = snapshot.BatteryPercent <= 20 ? "#F87171" : "#FBBF24";
-            var brush = new SolidColorBrush((System.Windows.Media.Color)System.Windows.Media.ColorConverter.ConvertFromString(color));
-            HudPowerPercent.Foreground = brush;
-            HudPowerBolt.Fill = brush;
-            HudPowerIconBg.Background = new SolidColorBrush(System.Windows.Media.Color.FromArgb(0x26, 0xFB, 0xBF, 0x24));
-        }
+        HudPowerTitle.Text = snapshot.IsPluggedIn ? "Mengisi Daya" : "Mode Baterai";
+        HudPowerSubtitle.Text = snapshot.IsPluggedIn ? "Adapter terhubung" : "Adapter dilepas";
+        HudPowerPercent.Text = $"{snapshot.BatteryPercent}%";
 
         TransitionTo(IslandState.PowerHud);
         _hudAutoHideTimer.Stop();
-        _hudAutoHideTimer.Interval = TimeSpan.FromSeconds(2.6);
+        _hudAutoHideTimer.Interval = TimeSpan.FromSeconds(2.4);
         _hudAutoHideTimer.Start();
     }
 
@@ -628,19 +725,8 @@ public partial class MainWindow : Window
         PanelAi.Visibility = TabAi.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
         PanelSystem.Visibility = TabSystem.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
 
-        if (TabAi.IsChecked == true)
-        {
-            UpdateAiKeyUI();
-        }
-        if (TabSystem.IsChecked == true)
-        {
-            LoadSettingsIntoUI();
-        }
-
-        if (_state == IslandState.Expanded)
-        {
-            AnimateIslandSize(426, GetExpandedHeight(), true);
-        }
+        if (TabAi.IsChecked == true) UpdateAiKeyUI();
+        if (TabSystem.IsChecked == true) LoadSettingsIntoUI();
     }
 
     private void PinButton_Click(object sender, RoutedEventArgs e)
@@ -653,10 +739,10 @@ public partial class MainWindow : Window
     {
         CtxPinItem.IsChecked = _isPinned;
         PinIcon.Stroke = _isPinned
-            ? (System.Windows.Media.Brush)FindResource("AccentGreenBrush")
+            ? (System.Windows.Media.Brush)FindResource("AccentBrush")
             : (System.Windows.Media.Brush)FindResource("TextSecondaryBrush");
         PinIcon.Fill = _isPinned
-            ? new SolidColorBrush(System.Windows.Media.Color.FromArgb(0x55, 0x34, 0xD3, 0x99))
+            ? (System.Windows.Media.Brush)FindResource("AccentTintBrush")
             : System.Windows.Media.Brushes.Transparent;
     }
 
@@ -679,10 +765,7 @@ public partial class MainWindow : Window
     {
         _isPinned = CtxPinItem.IsChecked;
         UpdatePinVisual();
-        if (_isPinned && _state != IslandState.Expanded)
-        {
-            TransitionTo(IslandState.Expanded);
-        }
+        if (_isPinned && _state != IslandState.Expanded) TransitionTo(IslandState.Expanded);
     }
 
     private void CtxTopmost_Click(object sender, RoutedEventArgs e)
@@ -699,15 +782,9 @@ public partial class MainWindow : Window
         TransitionTo(IslandState.Expanded);
     }
 
-    private void CtxResetPosition_Click(object sender, RoutedEventArgs e)
-    {
-        PositionTopCenter();
-    }
+    private void CtxResetPosition_Click(object sender, RoutedEventArgs e) => PositionTopCenter();
 
-    private void CtxExit_Click(object sender, RoutedEventArgs e)
-    {
-        ExitApplication();
-    }
+    private void CtxExit_Click(object sender, RoutedEventArgs e) => ExitApplication();
     #endregion
 
     #region Media & Volume Controls
@@ -715,10 +792,7 @@ public partial class MainWindow : Window
     private async void MediaNext_Click(object sender, RoutedEventArgs e) => await _mediaService.NextAsync();
     private async void MediaPrev_Click(object sender, RoutedEventArgs e) => await _mediaService.PreviousAsync();
 
-    private void MediaProgressSlider_PreviewMouseDown(object sender, MouseButtonEventArgs e)
-    {
-        _isDraggingMediaProgress = true;
-    }
+    private void MediaProgressSlider_PreviewMouseDown(object sender, MouseButtonEventArgs e) => _isDraggingMediaProgress = true;
 
     private async void MediaProgressSlider_PreviewMouseUp(object sender, MouseButtonEventArgs e)
     {
@@ -730,33 +804,18 @@ public partial class MainWindow : Window
     private void VolumeSlider_ValueChanged(object sender, RoutedPropertyChangedEventArgs<double> e)
     {
         if (_updatingVolumeSliders || _systemService is null) return;
-        int pct = (int)Math.Round(e.NewValue);
-        _systemService.SetVolumePercent(pct, suppressHud: true);
+        _systemService.SetVolumePercent((int)Math.Round(e.NewValue), suppressHud: true);
     }
 
-    private void VolumeMuteToggle_Click(object sender, RoutedEventArgs e)
-    {
-        _systemService.ToggleMute(suppressHud: true);
-    }
+    private void VolumeMuteToggle_Click(object sender, RoutedEventArgs e) => _systemService.ToggleMute(suppressHud: true);
     #endregion
 
     #region To-Do & Reminder Handlers
-    private void UpdateTodoBadges()
+    private void UpdateTodoState()
     {
         int active = _todoService.ActiveCount;
-        CompactTodoBadge.Visibility = active > 0 ? Visibility.Visible : Visibility.Collapsed;
-        CompactTodoCountText.Text = active.ToString();
-
-        TabTodoBadge.Visibility = active > 0 ? Visibility.Visible : Visibility.Collapsed;
-        TabTodoCountText.Text = active.ToString();
-
         TodoEmptyText.Visibility = _todoService.Items.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
         TodoFooterText.Text = active == 0 ? "Semua tugas selesai" : $"{active} tugas aktif";
-
-        if (_state == IslandState.Compact)
-        {
-            AnimateIslandSize(GetCompactWidth(), 40, false);
-        }
     }
 
     private DateTime? ResolveSelectedReminderTime()
@@ -771,20 +830,14 @@ public partial class MainWindow : Window
             if (TimeSpan.TryParseExact(raw, [@"hh\:mm", @"h\:mm"], CultureInfo.InvariantCulture, out var tod))
             {
                 var target = DateTime.Today.Add(tod);
-                if (target <= DateTime.Now)
-                {
-                    target = target.AddDays(1);
-                }
+                if (target <= DateTime.Now) target = target.AddDays(1);
                 return target;
             }
         }
         return null;
     }
 
-    private void TodoCustomTimeBox_GotFocus(object sender, RoutedEventArgs e)
-    {
-        RemCustom.IsChecked = true;
-    }
+    private void TodoCustomTimeBox_GotFocus(object sender, RoutedEventArgs e) => RemCustom.IsChecked = true;
 
     private void TodoInputBox_KeyDown(object sender, System.Windows.Input.KeyEventArgs e)
     {
@@ -800,13 +853,11 @@ public partial class MainWindow : Window
         string title = TodoInputBox.Text.Trim();
         if (string.IsNullOrEmpty(title)) return;
 
-        var reminderAt = ResolveSelectedReminderTime();
-        _todoService.Add(title, reminderAt);
-
+        _todoService.Add(title, ResolveSelectedReminderTime());
         TodoInputBox.Clear();
         TodoCustomTimeBox.Clear();
         RemNone.IsChecked = true;
-        UpdateTodoBadges();
+        UpdateTodoState();
     }
 
     private void TodoItemToggle_Click(object sender, RoutedEventArgs e)
@@ -814,7 +865,7 @@ public partial class MainWindow : Window
         if (sender is FrameworkElement { Tag: TodoItem item })
         {
             _todoService.ToggleComplete(item);
-            UpdateTodoBadges();
+            UpdateTodoState();
         }
     }
 
@@ -823,14 +874,14 @@ public partial class MainWindow : Window
         if (sender is FrameworkElement { Tag: TodoItem item })
         {
             _todoService.Remove(item);
-            UpdateTodoBadges();
+            UpdateTodoState();
         }
     }
 
     private void TodoClearCompleted_Click(object sender, RoutedEventArgs e)
     {
         _todoService.ClearCompleted();
-        UpdateTodoBadges();
+        UpdateTodoState();
     }
 
     private void ReminderDismiss_Click(object sender, RoutedEventArgs e)
@@ -855,7 +906,7 @@ public partial class MainWindow : Window
         {
             _todoService.MarkDone(_activeReminder);
             _activeReminder = null;
-            UpdateTodoBadges();
+            UpdateTodoState();
         }
         TransitionTo(IslandState.Compact);
     }
@@ -870,10 +921,7 @@ public partial class MainWindow : Window
         AiEmptyHintText.Visibility = hasKey && _chatMessages.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
     }
 
-    private void AiOpenSettings_Click(object sender, RoutedEventArgs e)
-    {
-        TabSystem.IsChecked = true;
-    }
+    private void AiOpenSettings_Click(object sender, RoutedEventArgs e) => TabSystem.IsChecked = true;
 
     private void AiPromptBox_PreviewKeyDown(object sender, System.Windows.Input.KeyEventArgs e)
     {
@@ -917,10 +965,7 @@ public partial class MainWindow : Window
 
             _chatMessages.Add(new ChatMessage { Role = "assistant", Text = reply });
         }
-        catch (OperationCanceledException)
-        {
-            // Ignored
-        }
+        catch (OperationCanceledException) { }
         catch (Exception ex)
         {
             _chatMessages.Add(new ChatMessage { Role = "error", Text = ex.Message });
@@ -944,11 +989,7 @@ public partial class MainWindow : Window
     {
         if (sender is FrameworkElement { Tag: string text } && !string.IsNullOrEmpty(text))
         {
-            try
-            {
-                System.Windows.Clipboard.SetText(text);
-            }
-            catch { }
+            try { System.Windows.Clipboard.SetText(text); } catch { }
         }
     }
     #endregion
@@ -962,12 +1003,12 @@ public partial class MainWindow : Window
         ApiKeyStatusText.Text = string.IsNullOrWhiteSpace(key) ? "Belum diisi" : "Tersimpan & terenkripsi";
         ApiKeyStatusText.Foreground = string.IsNullOrWhiteSpace(key)
             ? (System.Windows.Media.Brush)FindResource("TextMutedBrush")
-            : (System.Windows.Media.Brush)FindResource("AccentGreenBrush");
+            : (System.Windows.Media.Brush)FindResource("AccentBrush");
 
         ModelNameBox.Text = s.GeminiModel;
+        ModelChipFlashLite.IsChecked = s.GeminiModel == DefaultModel;
         ModelChipFlash.IsChecked = s.GeminiModel == "gemini-2.5-flash";
         ModelChipPro.IsChecked = s.GeminiModel == "gemini-2.5-pro";
-        ModelChipFlash20.IsChecked = s.GeminiModel == "gemini-2.0-flash";
 
         ChkExpandOnHover.IsChecked = s.ExpandOnHover;
         ChkAlwaysOnTop.IsChecked = s.AlwaysOnTop;
@@ -977,17 +1018,14 @@ public partial class MainWindow : Window
 
     private void ModelChip_Click(object sender, RoutedEventArgs e)
     {
-        if (sender is FrameworkElement { Tag: string model })
-        {
-            ModelNameBox.Text = model;
-        }
+        if (sender is FrameworkElement { Tag: string model }) ModelNameBox.Text = model;
     }
 
     private void SaveSettings_Click(object sender, RoutedEventArgs e)
     {
         _settingsService.SetGeminiApiKey(ApiKeyPasswordBox.Password);
         var s = _settingsService.Settings;
-        s.GeminiModel = string.IsNullOrWhiteSpace(ModelNameBox.Text) ? "gemini-2.5-flash" : ModelNameBox.Text.Trim();
+        s.GeminiModel = string.IsNullOrWhiteSpace(ModelNameBox.Text) ? DefaultModel : ModelNameBox.Text.Trim();
         s.ExpandOnHover = ChkExpandOnHover.IsChecked == true;
         s.AlwaysOnTop = ChkAlwaysOnTop.IsChecked == true;
         s.ShowVolumeHud = ChkShowHud.IsChecked == true;

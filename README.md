@@ -25,7 +25,7 @@ Aplikasi **Dynamic Island** native untuk Windows berbasis **C# / WPF (.NET 8)** 
 
 5. **Ask AI (Gemini API)**
    - Tanya langsung ke Google Gemini dari dalam Dynamic Island (ringkasan, ide, terjemahan, kode singkat).
-   - Mendukung riwayat obrolan singkat, tombol **Salin** jawaban, dan pilihan model (`gemini-2.5-flash`, `gemini-2.5-pro`, `gemini-2.0-flash`, atau model kustom).
+   - Mendukung riwayat obrolan singkat, tombol **Salin** jawaban, dan pilihan model (`gemini-3.5-flash-lite`, `gemini-2.5-flash`, `gemini-2.5-pro`, atau model kustom).
    - API key disimpan **terenkripsi** menggunakan Windows DPAPI di `%AppData%\DynamicIsland\settings.json`.
 
 6. **System Tray & Menu Klik Kanan**
@@ -53,5 +53,5 @@ dotnet build -c Release
 1. Buat API key di Google AI Studio: https://aistudio.google.com/apikey
 2. Buka Dynamic Island → tab **Sistem**
 3. Masukkan API key pada kolom **GEMINI API KEY**
-4. Pilih model (default: `gemini-2.5-flash`) lalu klik **Simpan Pengaturan**
+4. Pilih model (default: `gemini-3.5-flash-lite`) lalu klik **Simpan Pengaturan**
 5. Pindah ke tab **Ask AI** dan mulai bertanya!

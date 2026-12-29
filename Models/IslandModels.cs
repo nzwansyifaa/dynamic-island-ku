@@ -153,7 +153,7 @@ public sealed class ChatMessage : INotifyPropertyChanged
 public sealed class AppSettings
 {
     public string EncryptedGeminiApiKey { get; set; } = string.Empty;
-    public string GeminiModel { get; set; } = "gemini-2.5-flash";
+    public string GeminiModel { get; set; } = "gemini-3.5-flash-lite";
     public bool ExpandOnHover { get; set; } = true;
     public bool AlwaysOnTop { get; set; } = true;
     public bool ShowVolumeHud { get; set; } = true;

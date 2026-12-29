@@ -20,7 +20,7 @@ public sealed class GeminiService : IDisposable
         if (string.IsNullOrWhiteSpace(apiKey))
             throw new InvalidOperationException("Gemini API key belum diatur. Buka tab Pengaturan untuk memasukkannya.");
 
-        string safeModel = string.IsNullOrWhiteSpace(model) ? "gemini-2.5-flash" : model.Trim();
+        string safeModel = string.IsNullOrWhiteSpace(model) ? "gemini-3.5-flash-lite" : model.Trim();
         string endpoint = $"https://generativelanguage.googleapis.com/v1beta/models/{Uri.EscapeDataString(safeModel)}:generateContent";
 
         // Build conversational contents (last 10 turns, skipping error bubbles)
@@ -96,7 +96,7 @@ public sealed class GeminiService : IDisposable
                     HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden
                         => new InvalidOperationException("Akses ditolak oleh Gemini API. Pastikan API key benar dan aktif."),
                     HttpStatusCode.NotFound
-                        => new InvalidOperationException($"Model '{safeModel}' tidak ditemukan. Coba gunakan 'gemini-2.5-flash'."),
+                        => new InvalidOperationException($"Model '{safeModel}' tidak ditemukan. Coba gunakan 'gemini-3.5-flash-lite'."),
                     HttpStatusCode.TooManyRequests
                         => new InvalidOperationException("Kuota / rate limit Gemini tercapai. Tunggu sebentar lalu coba lagi."),
                     _ => new InvalidOperationException(string.IsNullOrWhiteSpace(apiMessage)
