@@ -23,7 +23,11 @@ public partial class MainWindow : Window
     {
         Compact,
         VolumeHud,
+        BrightnessHud,
+        CapsLockHud,
+        MicHud,
         PowerHud,
+        NotificationHud,
         ReminderHud,
         Expanded
     }
@@ -31,11 +35,18 @@ public partial class MainWindow : Window
     private const double ExpandedWidth = 420;
     private const double ExpandedHeight = 304;
     private const string DefaultModel = "gemini-3.5-flash-lite";
+    private const int ScrollThreshold = 100;
+    private const int ScrollCooldownMs = 260;
+    private const int ScrollResetMs = 220;
     private static readonly System.Windows.Media.Color DefaultAccentColor = System.Windows.Media.Color.FromRgb(0x94, 0xA3, 0xB8);
 
     private readonly SettingsService _settingsService;
     private readonly MediaService _mediaService;
+    private readonly LyricsService _lyricsService;
     private readonly SystemStatusService _systemService;
+    private readonly HardwareHudService _hardwareHudService;
+    private readonly WindowsOsdService _windowsOsdService;
+    private readonly NotificationService _notificationService;
     private readonly TodoService _todoService;
     private readonly GeminiService _geminiService;
 
@@ -57,13 +68,22 @@ public partial class MainWindow : Window
     private bool _updatingVolumeSliders;
     private bool _allowClose;
 
+    // Scroll tab-switch accumulator & cooldown
+    private int _scrollDeltaAccum;
+    private long _lastScrollEventMs;
+    private long _lastTabSwitchMs;
+
     public MainWindow()
     {
         InitializeComponent();
 
         _settingsService = new SettingsService();
         _mediaService = new MediaService(Dispatcher);
+        _lyricsService = new LyricsService(_settingsService.AppDataFolder);
         _systemService = new SystemStatusService(Dispatcher);
+        _hardwareHudService = new HardwareHudService(Dispatcher);
+        _windowsOsdService = new WindowsOsdService(Dispatcher);
+        _notificationService = new NotificationService(Dispatcher);
         _todoService = new TodoService(_settingsService.AppDataFolder, Dispatcher);
         _geminiService = new GeminiService();
 
@@ -72,9 +92,27 @@ public partial class MainWindow : Window
         AiMessagesList.ItemsSource = _chatMessages;
 
         _mediaService.MediaUpdated += (_, _) => UpdateCompactMediaUI();
+        _mediaService.CurrentMedia.PropertyChanged += (_, args) =>
+        {
+            if (args.PropertyName == nameof(MediaInfo.Position))
+            {
+                _lyricsService.UpdatePosition(_mediaService.CurrentMedia.Position);
+            }
+        };
+        _lyricsService.CurrentLineChanged += (_, line) => Dispatcher.BeginInvoke(() => UpdateLyricUI(line));
+
         _systemService.StatusUpdated += (_, snapshot) => UpdateSystemUI(snapshot);
         _systemService.VolumeHudRequested += (_, snapshot) => ShowVolumeHud(snapshot);
         _systemService.PowerHudRequested += (_, snapshot) => ShowPowerHud(snapshot);
+
+        _hardwareHudService.BrightnessChanged += (_, percent) => ShowBrightnessHud(percent);
+        _hardwareHudService.CapsLockChanged += (_, isOn) => ShowCapsLockHud(isOn);
+        _hardwareHudService.MicMuteChanged += (_, isMuted) => ShowMicHud(isMuted);
+
+        _notificationService.NotificationReceived += (_, notif) => ShowNotificationHud(notif);
+        _notificationService.StatusChanged += (_, status) => Dispatcher.BeginInvoke(() => UpdateNotificationStatusUI(status));
+
+        // Existing To-Do reminder wiring untouched
         _todoService.ReminderDue += (_, item) => ShowReminderHud(item);
         _todoService.ItemsChanged += (_, _) => UpdateTodoState();
 
@@ -95,7 +133,8 @@ public partial class MainWindow : Window
         _hudAutoHideTimer.Tick += (_, _) =>
         {
             _hudAutoHideTimer.Stop();
-            if (_state is IslandState.VolumeHud or IslandState.PowerHud or IslandState.ReminderHud)
+            if (_state is IslandState.VolumeHud or IslandState.BrightnessHud or IslandState.CapsLockHud
+                or IslandState.MicHud or IslandState.PowerHud or IslandState.NotificationHud or IslandState.ReminderHud)
             {
                 TransitionTo(IslandBorder.IsMouseOver && _settingsService.Settings.ExpandOnHover
                     ? IslandState.Expanded
@@ -116,9 +155,12 @@ public partial class MainWindow : Window
     {
         PositionTopCenter();
         ApplyTopmostSetting();
+        ApplyOsdAndNotificationSettings();
         _clockTimer.Start();
         await _mediaService.InitializeAsync();
         UpdateCompactMediaUI();
+        await _notificationService.InitializeAsync();
+        UpdateNotificationStatusUI(_notificationService.AccessStatusText);
     }
 
     private void Window_SourceInitialized(object sender, EventArgs e)
@@ -137,13 +179,23 @@ public partial class MainWindow : Window
             return;
         }
 
+        // Restore native Windows OSD & notification banner state cleanly on exit
+        _windowsOsdService.Dispose();
+        if (_settingsService.Settings.TakeoverNotifications && _settingsService.Settings.PreviousToastEnabled.HasValue)
+        {
+            _notificationService.SetBannerTakeover(false, _settingsService.Settings.PreviousToastEnabled);
+        }
+
         _aiCts?.Cancel();
         _clockTimer.Stop();
         _hoverLeaveTimer.Stop();
         _hudAutoHideTimer.Stop();
         _eqStoryboard?.Stop();
         _mediaService.Dispose();
+        _lyricsService.Dispose();
         _systemService.Dispose();
+        _hardwareHudService.Dispose();
+        _notificationService.Dispose();
         _todoService.Dispose();
         _geminiService.Dispose();
 
@@ -225,6 +277,23 @@ public partial class MainWindow : Window
         CtxTopmostItem.IsChecked = Topmost;
     }
 
+    private void ApplyOsdAndNotificationSettings()
+    {
+        var s = _settingsService.Settings;
+        _windowsOsdService.SetEnabled(s.HideWindowsOsd);
+
+        if (s.TakeoverNotifications)
+        {
+            s.PreviousToastEnabled = _notificationService.SetBannerTakeover(true, s.PreviousToastEnabled);
+            _settingsService.Save();
+        }
+        else if (s.PreviousToastEnabled.HasValue)
+        {
+            s.PreviousToastEnabled = _notificationService.SetBannerTakeover(false, s.PreviousToastEnabled);
+            _settingsService.Save();
+        }
+    }
+
     #region Dynamic Accent Color
     private void UpdateAccentFromThumbnail(ImageSource? thumbnail)
     {
@@ -280,7 +349,6 @@ public partial class MainWindow : Window
             double avgG = sumG / weightSum;
             double avgB = sumB / weightSum;
 
-            // Desaturate and lift slightly so the single accent stays calm & legible on dark UI
             double gray = 0.299 * avgR + 0.587 * avgG + 0.114 * avgB;
             double rOut = gray + (avgR - gray) * 0.45;
             double gOut = gray + (avgG - gray) * 0.45;
@@ -403,28 +471,40 @@ public partial class MainWindow : Window
     #region State & Smooth Morph Animations
     private double GetCompactWidth()
     {
-        double w = 176;
-        if (_mediaService.CurrentMedia.HasSession) w += 28;
-        if (!_systemService.Current.HasBattery) w -= 52;
-        return Math.Max(140, w);
+        var media = _mediaService.CurrentMedia;
+        if (media.HasSession && media.IsPlaying && !string.IsNullOrWhiteSpace(CompactLyricText.Text))
+        {
+            double w = 316;
+            if (!_systemService.Current.HasBattery) w -= 52;
+            return Math.Clamp(w, 220, 340);
+        }
+
+        double baseW = 176;
+        if (media.HasSession) baseW += 28;
+        if (!_systemService.Current.HasBattery) baseW -= 52;
+        return Math.Max(140, baseW);
     }
 
     private void TransitionTo(IslandState nextState)
     {
         _state = nextState;
 
-        if (nextState is not (IslandState.VolumeHud or IslandState.PowerHud or IslandState.ReminderHud))
+        if (nextState is IslandState.Compact or IslandState.Expanded)
         {
             _hudAutoHideTimer.Stop();
         }
 
         CompactView.Visibility = nextState == IslandState.Compact ? Visibility.Visible : Visibility.Collapsed;
         VolumeHudView.Visibility = nextState == IslandState.VolumeHud ? Visibility.Visible : Visibility.Collapsed;
+        BrightnessHudView.Visibility = nextState == IslandState.BrightnessHud ? Visibility.Visible : Visibility.Collapsed;
+        CapsLockHudView.Visibility = nextState == IslandState.CapsLockHud ? Visibility.Visible : Visibility.Collapsed;
+        MicHudView.Visibility = nextState == IslandState.MicHud ? Visibility.Visible : Visibility.Collapsed;
         PowerHudView.Visibility = nextState == IslandState.PowerHud ? Visibility.Visible : Visibility.Collapsed;
+        NotificationHudView.Visibility = nextState == IslandState.NotificationHud ? Visibility.Visible : Visibility.Collapsed;
         ReminderHudView.Visibility = nextState == IslandState.ReminderHud ? Visibility.Visible : Visibility.Collapsed;
         ExpandedView.Visibility = nextState == IslandState.Expanded ? Visibility.Visible : Visibility.Collapsed;
 
-        IslandBorder.BorderBrush = nextState == IslandState.ReminderHud
+        IslandBorder.BorderBrush = nextState is IslandState.ReminderHud or IslandState.NotificationHud
             ? (System.Windows.Media.Brush)FindResource("AccentBorderBrush")
             : (System.Windows.Media.Brush)FindResource("IslandRimBrush");
 
@@ -438,13 +518,25 @@ public partial class MainWindow : Window
                 targetHeight = 38;
                 break;
             case IslandState.VolumeHud:
-                targetWidth = 264;
-                targetHeight = 44;
+            case IslandState.BrightnessHud:
+                targetWidth = 256;
+                targetHeight = 42;
+                isExpanding = true;
+                break;
+            case IslandState.CapsLockHud:
+            case IslandState.MicHud:
+                targetWidth = 224;
+                targetHeight = 40;
                 isExpanding = true;
                 break;
             case IslandState.PowerHud:
                 targetWidth = 276;
                 targetHeight = 52;
+                isExpanding = true;
+                break;
+            case IslandState.NotificationHud:
+                targetWidth = 348;
+                targetHeight = 68;
                 isExpanding = true;
                 break;
             case IslandState.ReminderHud:
@@ -465,7 +557,11 @@ public partial class MainWindow : Window
         UIElement activeElement = nextState switch
         {
             IslandState.VolumeHud => VolumeHudView,
+            IslandState.BrightnessHud => BrightnessHudView,
+            IslandState.CapsLockHud => CapsLockHudView,
+            IslandState.MicHud => MicHudView,
             IslandState.PowerHud => PowerHudView,
+            IslandState.NotificationHud => NotificationHudView,
             IslandState.ReminderHud => ReminderHudView,
             IslandState.Expanded => ExpandedView,
             _ => CompactView
@@ -523,11 +619,36 @@ public partial class MainWindow : Window
         }
     }
 
+    // Touchpad-safe accumulated delta + threshold + 260ms cooldown
     private void IslandBorder_PreviewMouseWheel(object sender, MouseWheelEventArgs e)
     {
         if (_state != IslandState.Expanded) return;
-        StepTab(e.Delta < 0 ? 1 : -1);
+
+        long now = Environment.TickCount64;
+        if (now - _lastScrollEventMs > ScrollResetMs)
+        {
+            _scrollDeltaAccum = 0;
+        }
+        _lastScrollEventMs = now;
+
+        // Direction flip resets accumulator
+        if ((_scrollDeltaAccum > 0 && e.Delta < 0) || (_scrollDeltaAccum < 0 && e.Delta > 0))
+        {
+            _scrollDeltaAccum = 0;
+        }
+
+        _scrollDeltaAccum += e.Delta;
         e.Handled = true;
+
+        if (now - _lastTabSwitchMs < ScrollCooldownMs) return;
+
+        if (Math.Abs(_scrollDeltaAccum) >= ScrollThreshold)
+        {
+            int dir = _scrollDeltaAccum < 0 ? 1 : -1;
+            _scrollDeltaAccum = 0;
+            _lastTabSwitchMs = now;
+            StepTab(dir);
+        }
     }
 
     private bool IsKeyboardFocusInsideInput()
@@ -567,7 +688,7 @@ public partial class MainWindow : Window
     }
     #endregion
 
-    #region Clock, Media, System UI Updaters
+    #region Clock, Media, Lyrics, System UI Updaters
     private void UpdateClock()
     {
         var now = DateTime.Now;
@@ -581,13 +702,15 @@ public partial class MainWindow : Window
     {
         var media = _mediaService.CurrentMedia;
         UpdateAccentFromThumbnail(media.HasSession ? media.Thumbnail : null);
+        _lyricsService.UpdateTrack(media.Title, media.Artist, media.Duration, media.HasSession);
+        _lyricsService.UpdatePosition(media.Position);
 
         if (media.HasSession)
         {
             CompactIdleDot.Visibility = Visibility.Collapsed;
             if (media.Thumbnail is not null)
             {
-                CompactArtImage.Source = media.Thumbnail;
+                CompactArtBrush.ImageSource = media.Thumbnail;
                 CompactArtBorder.Visibility = Visibility.Visible;
                 CompactEqPanel.Visibility = Visibility.Collapsed;
             }
@@ -616,6 +739,23 @@ public partial class MainWindow : Window
             CompactIdleDot.Visibility = Visibility.Visible;
             _eqStoryboard?.Stop(this);
         }
+
+        UpdateLyricUI(_lyricsService.CurrentLine);
+    }
+
+    private void UpdateLyricUI(string line)
+    {
+        var media = _mediaService.CurrentMedia;
+        string display = !string.IsNullOrWhiteSpace(line)
+            ? line
+            : media.HasSession ? media.Title : "Tidak ada lirik";
+
+        MediaLyricText.Text = display;
+
+        bool showLyricInPill = media.HasSession && media.IsPlaying && !string.IsNullOrWhiteSpace(display);
+        CompactLyricText.Text = showLyricInPill ? display : string.Empty;
+        CompactLyricText.Visibility = showLyricInPill ? Visibility.Visible : Visibility.Collapsed;
+        CompactClockText.Visibility = showLyricInPill ? Visibility.Collapsed : Visibility.Visible;
 
         if (_state == IslandState.Compact)
         {
@@ -662,40 +802,95 @@ public partial class MainWindow : Window
         MediaVolumeIcon.Opacity = snapshot.IsMuted ? 0.45 : 1.0;
     }
 
+    private void ShowTransientHud(IslandState state, double seconds)
+    {
+        if (_state == IslandState.Expanded || _state == IslandState.ReminderHud) return;
+        if (_state != state)
+        {
+            TransitionTo(state);
+        }
+        _hudAutoHideTimer.Stop();
+        _hudAutoHideTimer.Interval = TimeSpan.FromSeconds(seconds);
+        _hudAutoHideTimer.Start();
+    }
+
     private void ShowVolumeHud(SystemStatusSnapshot snapshot)
     {
         if (!_settingsService.Settings.ShowVolumeHud) return;
-        if (_state == IslandState.Expanded || _state == IslandState.ReminderHud) return;
-
         HudVolumeText.Text = snapshot.IsMuted ? "Mute" : $"{snapshot.VolumePercent}%";
-        HudVolumeFill.Width = snapshot.IsMuted ? 0 : Math.Max(0, 160.0 * snapshot.VolumePercent / 100.0);
+        HudVolumeFill.Width = snapshot.IsMuted ? 0 : Math.Max(0, 152.0 * snapshot.VolumePercent / 100.0);
         HudVolumeIcon.Opacity = snapshot.IsMuted ? 0.45 : 1.0;
+        ShowTransientHud(IslandState.VolumeHud, 1.5);
+    }
 
-        if (_state != IslandState.VolumeHud)
-        {
-            TransitionTo(IslandState.VolumeHud);
-        }
+    private void ShowBrightnessHud(int percent)
+    {
+        if (!_settingsService.Settings.ShowVolumeHud) return;
+        HudBrightnessText.Text = $"{percent}%";
+        HudBrightnessFill.Width = Math.Max(0, 152.0 * Math.Clamp(percent, 0, 100) / 100.0);
+        ShowTransientHud(IslandState.BrightnessHud, 1.5);
+    }
 
-        _hudAutoHideTimer.Stop();
-        _hudAutoHideTimer.Interval = TimeSpan.FromSeconds(1.8);
-        _hudAutoHideTimer.Start();
+    private void ShowCapsLockHud(bool isOn)
+    {
+        if (!_settingsService.Settings.ShowVolumeHud) return;
+        HudCapsStateText.Text = isOn ? "Aktif" : "Mati";
+        HudCapsBadge.Opacity = isOn ? 1.0 : 0.55;
+        ShowTransientHud(IslandState.CapsLockHud, 1.5);
+    }
+
+    private void ShowMicHud(bool isMuted)
+    {
+        if (!_settingsService.Settings.ShowVolumeHud) return;
+        HudMicStateText.Text = isMuted ? "Dibisukan" : "Aktif";
+        HudMicBadge.Opacity = isMuted ? 0.55 : 1.0;
+        HudMicIcon.Opacity = isMuted ? 0.45 : 1.0;
+        ShowTransientHud(IslandState.MicHud, 1.5);
     }
 
     private void ShowPowerHud(SystemStatusSnapshot snapshot)
     {
         if (!_settingsService.Settings.ShowPowerHud) return;
-        if (_state == IslandState.Expanded || _state == IslandState.ReminderHud) return;
-
         HudPowerTitle.Text = snapshot.IsPluggedIn ? "Mengisi Daya" : "Mode Baterai";
         HudPowerSubtitle.Text = snapshot.IsPluggedIn ? "Adapter terhubung" : "Adapter dilepas";
         HudPowerPercent.Text = $"{snapshot.BatteryPercent}%";
-
-        TransitionTo(IslandState.PowerHud);
-        _hudAutoHideTimer.Stop();
-        _hudAutoHideTimer.Interval = TimeSpan.FromSeconds(2.4);
-        _hudAutoHideTimer.Start();
+        ShowTransientHud(IslandState.PowerHud, 2.2);
     }
 
+    private void ShowNotificationHud(IslandNotification notif)
+    {
+        HudNotifAppText.Text = (string.IsNullOrWhiteSpace(notif.AppName) ? "SISTEM" : notif.AppName).ToUpperInvariant();
+        HudNotifTitleText.Text = string.IsNullOrWhiteSpace(notif.Title) ? notif.AppName : notif.Title;
+        HudNotifBodyText.Text = string.IsNullOrWhiteSpace(notif.Body) ? "Notifikasi baru" : notif.Body;
+        ShowTransientHud(IslandState.NotificationHud, 4.2);
+    }
+
+    private void NotificationHud_Click(object sender, MouseButtonEventArgs e)
+    {
+        _hudAutoHideTimer.Stop();
+        TransitionTo(IslandState.Compact);
+        e.Handled = true;
+    }
+
+    private void NotificationDismiss_Click(object sender, RoutedEventArgs e)
+    {
+        _hudAutoHideTimer.Stop();
+        TransitionTo(IslandState.Compact);
+        e.Handled = true;
+    }
+
+    private void UpdateNotificationStatusUI(string status)
+    {
+        NotifStatusText.Text = status;
+        BtnOpenNotifSettings.Visibility = !_notificationService.IsAllowed ? Visibility.Visible : Visibility.Collapsed;
+    }
+
+    private void OpenNotifSettings_Click(object sender, RoutedEventArgs e)
+    {
+        NotificationService.OpenWindowsNotificationSettings();
+    }
+
+    // Existing To-Do reminder HUD untouched
     private void ShowReminderHud(TodoItem item)
     {
         _activeReminder = item;
@@ -810,7 +1005,7 @@ public partial class MainWindow : Window
     private void VolumeMuteToggle_Click(object sender, RoutedEventArgs e) => _systemService.ToggleMute(suppressHud: true);
     #endregion
 
-    #region To-Do & Reminder Handlers
+    #region To-Do & Reminder Handlers (untouched)
     private void UpdateTodoState()
     {
         int active = _todoService.ActiveCount;
@@ -1013,7 +1208,10 @@ public partial class MainWindow : Window
         ChkExpandOnHover.IsChecked = s.ExpandOnHover;
         ChkAlwaysOnTop.IsChecked = s.AlwaysOnTop;
         ChkShowHud.IsChecked = s.ShowVolumeHud && s.ShowPowerHud;
+        ChkHideWinOsd.IsChecked = s.HideWindowsOsd;
+        ChkTakeoverNotif.IsChecked = s.TakeoverNotifications;
         ChkReminderSound.IsChecked = s.PlayReminderSound;
+        UpdateNotificationStatusUI(_notificationService.AccessStatusText);
     }
 
     private void ModelChip_Click(object sender, RoutedEventArgs e)
@@ -1030,10 +1228,13 @@ public partial class MainWindow : Window
         s.AlwaysOnTop = ChkAlwaysOnTop.IsChecked == true;
         s.ShowVolumeHud = ChkShowHud.IsChecked == true;
         s.ShowPowerHud = ChkShowHud.IsChecked == true;
+        s.HideWindowsOsd = ChkHideWinOsd.IsChecked == true;
+        s.TakeoverNotifications = ChkTakeoverNotif.IsChecked == true;
         s.PlayReminderSound = ChkReminderSound.IsChecked == true;
         _settingsService.Save();
 
         ApplyTopmostSetting();
+        ApplyOsdAndNotificationSettings();
         LoadSettingsIntoUI();
         UpdateAiKeyUI();
 

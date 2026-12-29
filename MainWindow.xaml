@@ -8,6 +8,7 @@
         AllowsTransparency="True"
         Background="{x:Null}"
         ShowInTaskbar="False"
+        ShowActivated="False"
         Topmost="True"
         ResizeMode="NoResize"
         Loaded="Window_Loaded"
@@ -53,20 +54,22 @@
             </Border.ContextMenu>
 
             <Grid>
-                <!-- 1. COMPACT PILL VIEW (no early upcoming reminders) -->
-                <Grid x:Name="CompactView" Margin="14,0" VerticalAlignment="Center" Visibility="Visible">
+                <!-- 1. COMPACT PILL VIEW (shows live lyric line when media plays) -->
+                <Grid x:Name="CompactView" Margin="12,0" VerticalAlignment="Center" Visibility="Visible">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="Auto"/>
                         <ColumnDefinition Width="*"/>
                         <ColumnDefinition Width="Auto"/>
                     </Grid.ColumnDefinitions>
 
-                    <!-- Left: Mini Rounded Album Art / Equalizer / Calm Dot -->
+                    <!-- Left: Rounded Album Art (clipped with ImageBrush) / Equalizer / Calm Dot -->
                     <StackPanel Grid.Column="0" Orientation="Horizontal" VerticalAlignment="Center">
                         <Border x:Name="CompactArtBorder" Width="20" Height="20" CornerRadius="6"
-                                Margin="0,0,8,0" ClipToBounds="True" Visibility="Collapsed"
-                                Background="{StaticResource AlbumPlaceholderBrush}">
-                            <Image x:Name="CompactArtImage" Stretch="UniformToFill"/>
+                                Margin="0,0,8,0" Visibility="Collapsed"
+                                BorderBrush="{StaticResource BorderSubtleBrush}" BorderThickness="0.5">
+                            <Border.Background>
+                                <ImageBrush x:Name="CompactArtBrush" Stretch="UniformToFill"/>
+                            </Border.Background>
                         </Border>
 
                         <Grid x:Name="CompactEqPanel" Width="14" Height="12" Margin="0,0,8,0"
@@ -82,16 +85,27 @@
                                  Margin="0,0,8,0" VerticalAlignment="Center"/>
                     </StackPanel>
 
-                    <!-- Center: Clock -->
-                    <TextBlock x:Name="CompactClockText"
-                               Grid.Column="1"
-                               Text="22:00"
-                               FontFamily="{StaticResource UiFont}"
-                               FontSize="12.5"
-                               FontWeight="SemiBold"
-                               Foreground="{StaticResource TextPrimaryBrush}"
-                               HorizontalAlignment="Center"
-                               VerticalAlignment="Center"/>
+                    <!-- Center: Live Lyric Line when playing, otherwise Clock -->
+                    <Grid Grid.Column="1" VerticalAlignment="Center">
+                        <TextBlock x:Name="CompactClockText"
+                                   Text="22:00"
+                                   FontFamily="{StaticResource UiFont}"
+                                   FontSize="12.5"
+                                   FontWeight="SemiBold"
+                                   Foreground="{StaticResource TextPrimaryBrush}"
+                                   HorizontalAlignment="Center"
+                                   VerticalAlignment="Center"/>
+                        <TextBlock x:Name="CompactLyricText"
+                                   Text=""
+                                   FontFamily="{StaticResource UiFont}"
+                                   FontSize="11.5"
+                                   FontWeight="Medium"
+                                   Foreground="{StaticResource TextPrimaryBrush}"
+                                   TextTrimming="CharacterEllipsis"
+                                   HorizontalAlignment="Left"
+                                   VerticalAlignment="Center"
+                                   Visibility="Collapsed"/>
+                    </Grid>
 
                     <!-- Right: Battery Indicator -->
                     <StackPanel x:Name="CompactBatteryPanel" Grid.Column="2" Orientation="Horizontal" Margin="8,0,0,0" VerticalAlignment="Center">
@@ -136,7 +150,65 @@
                                Foreground="{StaticResource TextPrimaryBrush}" VerticalAlignment="Center" Margin="8,0,0,0"/>
                 </Grid>
 
-                <!-- 3. COMPACT POWER / CHARGING HUD -->
+                <!-- 3. COMPACT BRIGHTNESS HUD -->
+                <Grid x:Name="BrightnessHudView" Margin="16,0" VerticalAlignment="Center" Visibility="Collapsed">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+                    <Path Data="M 8,4.5 A 3.5,3.5 0 1 1 7.99,4.5 Z M 8,1 L 8,2.5 M 8,13.5 L 8,15 M 1,8 L 2.5,8 M 13.5,8 L 15,8 M 3,3 L 4.1,4.1 M 11.9,11.9 L 13,13 M 13,3 L 11.9,4.1 M 4.1,11.9 L 3,13"
+                          Stroke="{StaticResource TextPrimaryBrush}" StrokeThickness="1.4" Fill="Transparent"
+                          StrokeStartLineCap="Round" Width="14" Height="14" Stretch="Uniform"
+                          VerticalAlignment="Center" Margin="0,0,12,0"/>
+                    <Border Grid.Column="1" Height="4" CornerRadius="2" Background="#24FFFFFF" VerticalAlignment="Center">
+                        <Border x:Name="HudBrightnessFill" Height="4" CornerRadius="2" Background="{DynamicResource AccentBrush}" HorizontalAlignment="Left" Width="80"/>
+                    </Border>
+                    <TextBlock x:Name="HudBrightnessText" Grid.Column="2" Text="70%" Width="36" TextAlignment="Right"
+                               FontFamily="{StaticResource UiFont}" FontSize="11.5" FontWeight="SemiBold"
+                               Foreground="{StaticResource TextPrimaryBrush}" VerticalAlignment="Center" Margin="8,0,0,0"/>
+                </Grid>
+
+                <!-- 4. COMPACT CAPS LOCK HUD -->
+                <Grid x:Name="CapsLockHudView" Margin="16,0" VerticalAlignment="Center" Visibility="Collapsed">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+                    <Path Data="M 8,2 L 13.5,8.5 L 10.5,8.5 L 10.5,12 L 5.5,12 L 5.5,8.5 L 2.5,8.5 Z M 5.5,14.5 L 10.5,14.5"
+                          Stroke="{DynamicResource AccentBrush}" StrokeThickness="1.4" Fill="Transparent"
+                          StrokeLineJoin="Round" StrokeStartLineCap="Round" StrokeEndLineCap="Round"
+                          Width="14" Height="14" Stretch="Uniform" VerticalAlignment="Center" Margin="0,0,10,0"/>
+                    <TextBlock Grid.Column="1" Text="Caps Lock" FontFamily="{StaticResource UiFont}"
+                               FontSize="12" FontWeight="Medium" Foreground="{StaticResource TextPrimaryBrush}" VerticalAlignment="Center"/>
+                    <Border x:Name="HudCapsBadge" Grid.Column="2" CornerRadius="6" Padding="8,2" Background="{DynamicResource AccentTintBrush}">
+                        <TextBlock x:Name="HudCapsStateText" Text="Aktif" FontSize="10.5" FontWeight="SemiBold"
+                                   Foreground="{StaticResource TextPrimaryBrush}" FontFamily="{StaticResource UiFont}"/>
+                    </Border>
+                </Grid>
+
+                <!-- 5. COMPACT MIC MUTE HUD -->
+                <Grid x:Name="MicHudView" Margin="16,0" VerticalAlignment="Center" Visibility="Collapsed">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+                    <Path x:Name="HudMicIcon"
+                          Data="M 6,3 A 2,2 0 0 1 10,3 L 10,7.5 A 2,2 0 0 1 6,7.5 Z M 3.5,7.5 A 4.5,4.5 0 0 0 12.5,7.5 M 8,12 L 8,14.5 M 5.5,14.5 L 10.5,14.5"
+                          Stroke="{DynamicResource AccentBrush}" StrokeThickness="1.4" Fill="Transparent"
+                          StrokeStartLineCap="Round" StrokeEndLineCap="Round"
+                          Width="14" Height="14" Stretch="Uniform" VerticalAlignment="Center" Margin="0,0,10,0"/>
+                    <TextBlock Grid.Column="1" Text="Mikrofon" FontFamily="{StaticResource UiFont}"
+                               FontSize="12" FontWeight="Medium" Foreground="{StaticResource TextPrimaryBrush}" VerticalAlignment="Center"/>
+                    <Border x:Name="HudMicBadge" Grid.Column="2" CornerRadius="6" Padding="8,2" Background="{DynamicResource AccentTintBrush}">
+                        <TextBlock x:Name="HudMicStateText" Text="Aktif" FontSize="10.5" FontWeight="SemiBold"
+                                   Foreground="{StaticResource TextPrimaryBrush}" FontFamily="{StaticResource UiFont}"/>
+                    </Border>
+                </Grid>
+
+                <!-- 6. COMPACT POWER / CHARGING HUD -->
                 <Grid x:Name="PowerHudView" Margin="16,0" VerticalAlignment="Center" Visibility="Collapsed">
                     <Grid.ColumnDefinitions>
                         <ColumnDefinition Width="Auto"/>
@@ -160,7 +232,38 @@
                                FontSize="14" FontWeight="SemiBold" Foreground="{DynamicResource AccentBrush}" VerticalAlignment="Center"/>
                 </Grid>
 
-                <!-- 4. REMINDER ALERT HUD (fires only at due time) -->
+                <!-- 7. COMPACT NOTIFICATION HUD (Apps, Chrome, WhatsApp Web, System) -->
+                <Grid x:Name="NotificationHudView" Margin="14,10" Visibility="Collapsed"
+                      Cursor="Hand" MouseLeftButtonDown="NotificationHud_Click">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="Auto"/>
+                        <ColumnDefinition Width="*"/>
+                        <ColumnDefinition Width="Auto"/>
+                    </Grid.ColumnDefinitions>
+                    <Border Width="28" Height="28" CornerRadius="8" Background="{DynamicResource AccentTintBrush}" Margin="0,0,10,0" VerticalAlignment="Center">
+                        <Path Data="M 2.5,4.5 L 13.5,4.5 L 13.5,11.5 L 6,11.5 L 3,14 L 3,11.5 L 2.5,11.5 Z"
+                              Stroke="{DynamicResource AccentBrush}" StrokeThickness="1.4" Fill="Transparent"
+                              StrokeLineJoin="Round" Width="13" Height="13" Stretch="Uniform"
+                              HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                    </Border>
+                    <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                        <TextBlock x:Name="HudNotifAppText" Text="CHROME" FontSize="9" FontWeight="SemiBold"
+                                   Foreground="{StaticResource TextMutedBrush}" FontFamily="{StaticResource UiFont}"/>
+                        <TextBlock x:Name="HudNotifTitleText" Text="Pesan baru" FontSize="12" FontWeight="SemiBold"
+                                   Foreground="{StaticResource TextPrimaryBrush}" FontFamily="{StaticResource UiFont}"
+                                   TextTrimming="CharacterEllipsis"/>
+                        <TextBlock x:Name="HudNotifBodyText" Text="Isi pesan..." FontSize="11"
+                                   Foreground="{StaticResource TextSecondaryBrush}" FontFamily="{StaticResource UiFont}"
+                                   TextTrimming="CharacterEllipsis"/>
+                    </StackPanel>
+                    <Button Grid.Column="2" Style="{StaticResource IconButtonStyle}" Padding="4" VerticalAlignment="Top"
+                            Click="NotificationDismiss_Click" ToolTip="Tutup">
+                        <Path Data="M 2,2 L 10,10 M 10,2 L 2,10" Stroke="{StaticResource TextMutedBrush}" StrokeThickness="1.4"
+                              StrokeStartLineCap="Round" Width="9" Height="9" Stretch="Uniform"/>
+                    </Button>
+                </Grid>
+
+                <!-- 8. REMINDER ALERT HUD (To-Do reminder logic untouched) -->
                 <Grid x:Name="ReminderHudView" Margin="16,12" Visibility="Collapsed">
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto"/>
@@ -199,14 +302,14 @@
                     </StackPanel>
                 </Grid>
 
-                <!-- 5. EXPANDED PANEL VIEW (uniform size across all tabs) -->
+                <!-- 9. EXPANDED PANEL VIEW (uniform size across all tabs) -->
                 <Grid x:Name="ExpandedView" Margin="16,12,16,16" Visibility="Collapsed">
                     <Grid.RowDefinitions>
                         <RowDefinition Height="Auto"/>
                         <RowDefinition Height="*"/>
                     </Grid.RowDefinitions>
 
-                    <!-- Top Navigation Bar (consistent monochrome stroke icons) -->
+                    <!-- Top Navigation Bar -->
                     <Grid Grid.Row="0" Margin="0,0,0,12">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*"/>
@@ -263,7 +366,6 @@
                             </RadioButton>
                         </StackPanel>
 
-                        <!-- Header Actions: Pin & Collapse -->
                         <StackPanel Grid.Column="1" Orientation="Horizontal" VerticalAlignment="Center">
                             <Button x:Name="PinButton" Style="{StaticResource IconButtonStyle}" Padding="6"
                                     Click="PinButton_Click" ToolTip="Sematkan" Margin="0,0,2,0">
@@ -288,43 +390,46 @@
                             <RowDefinition Height="*"/>
                             <RowDefinition Height="Auto"/>
                             <RowDefinition Height="Auto"/>
+                            <RowDefinition Height="Auto"/>
                         </Grid.RowDefinitions>
 
-                        <!-- Clean Row Layout: Album Art + Track Info + Controls -->
-                        <Grid Grid.Row="0" VerticalAlignment="Center" Margin="0,0,0,12">
+                        <!-- Album Art (ImageBrush clips cleanly to rounded corners) + Track Info + Controls -->
+                        <Grid Grid.Row="0" VerticalAlignment="Center" Margin="0,0,0,8">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="Auto"/>
                                 <ColumnDefinition Width="*"/>
                             </Grid.ColumnDefinitions>
 
-                            <Border Width="88" Height="88" CornerRadius="16" ClipToBounds="True"
-                                    Background="{StaticResource AlbumPlaceholderBrush}"
-                                    BorderBrush="{StaticResource BorderSubtleBrush}" BorderThickness="1"
-                                    Margin="0,0,16,0">
-                                <Grid>
+                            <Grid Width="86" Height="86" Margin="0,0,16,0">
+                                <Border CornerRadius="16" Background="{StaticResource AlbumPlaceholderBrush}"
+                                        BorderBrush="{StaticResource BorderSubtleBrush}" BorderThickness="1">
                                     <Path Data="M 10,24 A 4,4 0 1 1 10,24.01 M 24,20 A 4,4 0 1 1 24,20.01 M 14,24 L 14,8 L 28,4.5 L 28,20"
                                           Stroke="#55FFFFFF" StrokeThickness="1.8" Fill="Transparent"
                                           Width="28" Height="28" Stretch="Uniform"
                                           HorizontalAlignment="Center" VerticalAlignment="Center"
                                           Visibility="{Binding Thumbnail, Converter={StaticResource NullToCollapsed}}"/>
-                                    <Image Source="{Binding Thumbnail}" Stretch="UniformToFill"
-                                           Visibility="{Binding Thumbnail, Converter={StaticResource NullToVis}}"/>
-                                </Grid>
-                            </Border>
+                                </Border>
+                                <!-- Masked rounded album art layer -->
+                                <Border CornerRadius="16" Visibility="{Binding Thumbnail, Converter={StaticResource NullToVis}}"
+                                        BorderBrush="{StaticResource BorderSubtleBrush}" BorderThickness="1">
+                                    <Border.Background>
+                                        <ImageBrush ImageSource="{Binding Thumbnail}" Stretch="UniformToFill"/>
+                                    </Border.Background>
+                                </Border>
+                            </Grid>
 
                             <StackPanel Grid.Column="1" VerticalAlignment="Center">
                                 <TextBlock Text="{Binding SourceApp}" FontSize="9.5" FontWeight="SemiBold"
                                            Foreground="{StaticResource TextMutedBrush}" FontFamily="{StaticResource UiFont}"
-                                           Margin="0,0,0,4"
+                                           Margin="0,0,0,2"
                                            Visibility="{Binding SourceApp, Converter={StaticResource StrNotEmptyToVis}}"/>
                                 <TextBlock Text="{Binding Title}" FontSize="15" FontWeight="SemiBold"
                                            Foreground="{StaticResource TextPrimaryBrush}" FontFamily="{StaticResource UiFont}"
                                            TextTrimming="CharacterEllipsis"/>
-                                <TextBlock Text="{Binding Artist}" FontSize="12" Margin="0,2,0,12"
+                                <TextBlock Text="{Binding Artist}" FontSize="12" Margin="0,2,0,10"
                                            Foreground="{StaticResource TextSecondaryBrush}" FontFamily="{StaticResource UiFont}"
                                            TextTrimming="CharacterEllipsis"/>
 
-                                <!-- Transport Controls aligned with track info -->
                                 <StackPanel Orientation="Horizontal" VerticalAlignment="Center">
                                     <Button Style="{StaticResource IconButtonStyle}" Padding="8" IsEnabled="{Binding HasSession}"
                                             Click="MediaPrev_Click" Margin="0,0,8,0" ToolTip="Sebelumnya">
@@ -355,8 +460,21 @@
                             </StackPanel>
                         </Grid>
 
+                        <!-- Active Synced Lyric Line -->
+                        <Border Grid.Row="1" Background="{StaticResource CardBgBrush}" CornerRadius="8"
+                                Padding="10,5" Margin="0,0,0,8">
+                            <TextBlock x:Name="MediaLyricText"
+                                       Text="Tidak ada lirik"
+                                       FontSize="11.5"
+                                       FontWeight="Medium"
+                                       Foreground="{DynamicResource AccentBrush}"
+                                       FontFamily="{StaticResource UiFont}"
+                                       TextTrimming="CharacterEllipsis"
+                                       HorizontalAlignment="Center"/>
+                        </Border>
+
                         <!-- Seekable Progress Bar -->
-                        <Grid Grid.Row="1" Margin="0,0,0,12">
+                        <Grid Grid.Row="2" Margin="0,0,0,8">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="Auto"/>
                                 <ColumnDefinition Width="*"/>
@@ -377,7 +495,7 @@
                         </Grid>
 
                         <!-- Compact Volume Strip -->
-                        <Border Grid.Row="2" Background="{StaticResource CardBgBrush}" CornerRadius="10" Padding="12,8">
+                        <Border Grid.Row="3" Background="{StaticResource CardBgBrush}" CornerRadius="10" Padding="12,6">
                             <Grid>
                                 <Grid.ColumnDefinitions>
                                     <ColumnDefinition Width="Auto"/>
@@ -403,7 +521,7 @@
                         </Border>
                     </Grid>
 
-                    <!-- === TAB 2: TO-DO & REMINDER === -->
+                    <!-- === TAB 2: TO-DO & REMINDER (logic untouched) === -->
                     <Grid x:Name="PanelTodo" Grid.Row="1" Visibility="Collapsed">
                         <Grid.RowDefinitions>
                             <RowDefinition Height="Auto"/>
@@ -412,7 +530,6 @@
                             <RowDefinition Height="Auto"/>
                         </Grid.RowDefinitions>
 
-                        <!-- Input Row -->
                         <Grid Grid.Row="0" Margin="0,0,0,8">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="*"/>
@@ -440,7 +557,6 @@
                                     Margin="8,0,0,0" Click="TodoAdd_Click"/>
                         </Grid>
 
-                        <!-- Reminder Chips (single accent tint) -->
                         <Grid Grid.Row="1" Margin="0,0,0,8">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="*"/>
@@ -478,7 +594,6 @@
                             </Grid>
                         </Grid>
 
-                        <!-- Todo List -->
                         <Border Grid.Row="2" Background="{StaticResource CardBgBrush}" CornerRadius="10" Padding="8">
                             <Grid>
                                 <ScrollViewer VerticalScrollBarVisibility="Auto">
@@ -552,7 +667,6 @@
                             </Grid>
                         </Border>
 
-                        <!-- Footer -->
                         <Grid Grid.Row="3" Margin="0,8,0,0">
                             <TextBlock x:Name="TodoFooterText" Text="0 tugas aktif" FontSize="10.5"
                                        Foreground="{StaticResource TextMutedBrush}" FontFamily="{StaticResource UiFont}"
@@ -573,10 +687,8 @@
                             <RowDefinition Height="Auto"/>
                         </Grid.RowDefinitions>
 
-                        <!-- Chat Area -->
                         <Border Grid.Row="0" Background="{StaticResource CardBgBrush}" CornerRadius="10" Padding="8" Margin="0,0,0,8">
                             <Grid>
-                                <!-- Quiet No API Key State -->
                                 <StackPanel x:Name="AiNoKeyPanel" VerticalAlignment="Center" HorizontalAlignment="Center"
                                             Visibility="Collapsed">
                                     <TextBlock Text="API key Gemini belum diatur." FontSize="12" FontWeight="Medium"
@@ -587,7 +699,6 @@
                                             Click="AiOpenSettings_Click"/>
                                 </StackPanel>
 
-                                <!-- Chat ScrollViewer -->
                                 <ScrollViewer x:Name="AiScrollViewer" VerticalScrollBarVisibility="Auto">
                                     <Grid>
                                         <TextBlock x:Name="AiEmptyHintText"
@@ -599,7 +710,6 @@
                                             <ItemsControl.ItemTemplate>
                                                 <DataTemplate>
                                                     <Grid Margin="0,0,0,8">
-                                                        <!-- User Bubble (single accent tint) -->
                                                         <Border HorizontalAlignment="Right" MaxWidth="310"
                                                                 Background="{DynamicResource AccentTintBrush}"
                                                                 BorderBrush="{DynamicResource AccentBorderBrush}" BorderThickness="1"
@@ -609,7 +719,6 @@
                                                                        Foreground="#F4F4F5" FontFamily="{StaticResource UiFont}"/>
                                                         </Border>
 
-                                                        <!-- Assistant Bubble -->
                                                         <Border HorizontalAlignment="Left" MaxWidth="340"
                                                                 Background="#12FFFFFF" CornerRadius="10" Padding="10,6"
                                                                 Visibility="{Binding IsAssistant, Converter={StaticResource BoolToVis}}">
@@ -624,7 +733,6 @@
                                                             </StackPanel>
                                                         </Border>
 
-                                                        <!-- Error Bubble -->
                                                         <Border HorizontalAlignment="Left" MaxWidth="330"
                                                                 Background="#1AFFFFFF" BorderBrush="#44FFFFFF" BorderThickness="1"
                                                                 CornerRadius="10" Padding="10,6"
@@ -641,7 +749,6 @@
                             </Grid>
                         </Border>
 
-                        <!-- Thinking Status -->
                         <StackPanel x:Name="AiLoadingPanel" Grid.Row="1" Orientation="Horizontal"
                                     Margin="4,0,0,6" Visibility="Collapsed">
                             <Ellipse Width="5" Height="5" Fill="{DynamicResource AccentBrush}" Margin="0,0,6,0" VerticalAlignment="Center"/>
@@ -649,7 +756,6 @@
                                        FontFamily="{StaticResource UiFont}"/>
                         </StackPanel>
 
-                        <!-- Input Row (flat, no gradient button) -->
                         <Grid Grid.Row="2">
                             <Grid.ColumnDefinitions>
                                 <ColumnDefinition Width="Auto"/>
@@ -738,6 +844,26 @@
                                 </Grid>
                             </Border>
 
+                            <!-- Notification Listener Status & Takeover -->
+                            <Border Background="{StaticResource CardBgBrush}" CornerRadius="10" Padding="12,8" Margin="0,0,0,8">
+                                <StackPanel>
+                                    <Grid Margin="0,0,0,4">
+                                        <TextBlock Text="NOTIFIKASI" FontSize="9.5" FontWeight="SemiBold"
+                                                   Foreground="{StaticResource TextMutedBrush}" FontFamily="{StaticResource UiFont}"/>
+                                        <Button x:Name="BtnOpenNotifSettings" HorizontalAlignment="Right"
+                                                Style="{StaticResource IconButtonStyle}" Padding="4,1"
+                                                Click="OpenNotifSettings_Click" Visibility="Collapsed">
+                                            <TextBlock Text="Buka izin" FontSize="9.5" Foreground="{DynamicResource AccentBrush}" FontFamily="{StaticResource UiFont}"/>
+                                        </Button>
+                                    </Grid>
+                                    <TextBlock x:Name="NotifStatusText" Text="Menunggu izin notifikasi..." FontSize="10.5"
+                                               Foreground="{StaticResource TextSecondaryBrush}" FontFamily="{StaticResource UiFont}"
+                                               Margin="0,0,0,6" TextWrapping="Wrap"/>
+                                    <CheckBox x:Name="ChkTakeoverNotif" Style="{StaticResource ToggleSwitchStyle}"
+                                              Content="Ambil alih notifikasi (matikan banner Windows)"/>
+                                </StackPanel>
+                            </Border>
+
                             <!-- Gemini API Settings -->
                             <Border Background="{StaticResource CardBgBrush}" CornerRadius="10" Padding="12,8" Margin="0,0,0,8">
                                 <StackPanel>
@@ -773,7 +899,9 @@
                                     <CheckBox x:Name="ChkAlwaysOnTop" Style="{StaticResource ToggleSwitchStyle}"
                                               Content="Selalu di atas (Always on Top)" Margin="0,0,0,4"/>
                                     <CheckBox x:Name="ChkShowHud" Style="{StaticResource ToggleSwitchStyle}"
-                                              Content="HUD volume &amp; baterai" Margin="0,0,0,4"/>
+                                              Content="HUD volume, brightness, caps, mic, baterai" Margin="0,0,0,4"/>
+                                    <CheckBox x:Name="ChkHideWinOsd" Style="{StaticResource ToggleSwitchStyle}"
+                                              Content="Sembunyikan OSD Windows (Eksperimental)" Margin="0,0,0,4"/>
                                     <CheckBox x:Name="ChkReminderSound" Style="{StaticResource ToggleSwitchStyle}"
                                               Content="Suara pengingat To-Do"/>
                                 </StackPanel>
