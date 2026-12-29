@@ -32,7 +32,9 @@ public sealed partial class LyricsService : IDisposable
     private CancellationTokenSource? _fetchCts;
     private string _currentKey = string.Empty;
     private List<LyricLine>? _currentLines;
+    private bool _enabled = true;
 
+    public bool IsEnabled => _enabled;
     public string CurrentTrackTitle { get; private set; } = string.Empty;
     public string CurrentLine { get; private set; } = string.Empty;
     public bool HasSyncedLyrics => _currentLines is { Count: > 0 };
@@ -48,14 +50,27 @@ public sealed partial class LyricsService : IDisposable
         _httpClient.DefaultRequestHeaders.TryAddWithoutValidation("User-Agent", "DynamicIslandWindows/1.0 (https://github.com/nzwansyifaa/dynamic-island-ku)");
     }
 
-    public void UpdateTrack(string title, string artist, TimeSpan duration, bool hasSession)
+    public void SetEnabled(bool enabled)
     {
-        if (!hasSession || string.IsNullOrWhiteSpace(title))
+        if (_enabled == enabled) return;
+        _enabled = enabled;
+        if (!enabled)
         {
             _fetchCts?.Cancel();
             _currentKey = string.Empty;
             _currentLines = null;
-            CurrentTrackTitle = string.Empty;
+            SetCurrentLine(string.Empty);
+        }
+    }
+
+    public void UpdateTrack(string title, string artist, TimeSpan duration, bool hasSession)
+    {
+        if (!_enabled || !hasSession || string.IsNullOrWhiteSpace(title))
+        {
+            _fetchCts?.Cancel();
+            _currentKey = string.Empty;
+            _currentLines = null;
+            CurrentTrackTitle = _enabled ? string.Empty : (hasSession ? title?.Trim() ?? string.Empty : string.Empty);
             SetCurrentLine(string.Empty);
             return;
         }
@@ -80,6 +95,12 @@ public sealed partial class LyricsService : IDisposable
 
     public void UpdatePosition(TimeSpan position)
     {
+        if (!_enabled)
+        {
+            SetCurrentLine(string.Empty);
+            return;
+        }
+
         if (_currentLines is not { Count: > 0 })
         {
             SetCurrentLine(CurrentTrackTitle);

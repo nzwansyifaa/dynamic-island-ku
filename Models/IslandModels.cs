@@ -158,6 +158,7 @@ public sealed class AppSettings
     public bool AlwaysOnTop { get; set; } = true;
     public bool ShowVolumeHud { get; set; } = true;
     public bool ShowPowerHud { get; set; } = true;
+    public bool ShowLyrics { get; set; } = true;
     public bool PlayReminderSound { get; set; } = true;
     public bool HideWindowsOsd { get; set; } = false;
     public bool TakeoverNotifications { get; set; } = false;

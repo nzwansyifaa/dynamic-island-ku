@@ -2,7 +2,7 @@
         xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
         xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
         Title="Dynamic Island"
-        Width="484"
+        Width="640"
         Height="380"
         WindowStyle="None"
         AllowsTransparency="True"
@@ -34,8 +34,7 @@
                 SizeChanged="IslandBorder_SizeChanged"
                 MouseEnter="IslandBorder_MouseEnter"
                 MouseLeave="IslandBorder_MouseLeave"
-                MouseLeftButtonDown="IslandBorder_MouseLeftButtonDown"
-                PreviewMouseWheel="IslandBorder_PreviewMouseWheel">
+                MouseLeftButtonDown="IslandBorder_MouseLeftButtonDown">
             <Border.Effect>
                 <DropShadowEffect BlurRadius="24" ShadowDepth="6" Direction="270" Color="#000000" Opacity="0.58"/>
             </Border.Effect>
@@ -309,8 +308,9 @@
                         <RowDefinition Height="*"/>
                     </Grid.RowDefinitions>
 
-                    <!-- Top Navigation Bar -->
-                    <Grid Grid.Row="0" Margin="0,0,0,12">
+                    <!-- Top Navigation Bar (scroll wheel here switches tabs) -->
+                    <Grid x:Name="TabBarGrid" Grid.Row="0" Margin="0,0,0,12" Background="Transparent"
+                          PreviewMouseWheel="TabBarGrid_PreviewMouseWheel">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="*"/>
                             <ColumnDefinition Width="Auto"/>
@@ -386,6 +386,9 @@
 
                     <!-- === TAB 1: MEDIA === -->
                     <Grid x:Name="PanelMedia" Grid.Row="1" Visibility="Visible">
+                        <Grid.RenderTransform>
+                            <TranslateTransform x:Name="TransMedia" X="0"/>
+                        </Grid.RenderTransform>
                         <Grid.RowDefinitions>
                             <RowDefinition Height="*"/>
                             <RowDefinition Height="Auto"/>
@@ -461,7 +464,7 @@
                         </Grid>
 
                         <!-- Active Synced Lyric Line -->
-                        <Border Grid.Row="1" Background="{StaticResource CardBgBrush}" CornerRadius="8"
+                        <Border x:Name="MediaLyricBorder" Grid.Row="1" Background="{StaticResource CardBgBrush}" CornerRadius="8"
                                 Padding="10,5" Margin="0,0,0,8">
                             <TextBlock x:Name="MediaLyricText"
                                        Text="Tidak ada lirik"
@@ -523,6 +526,9 @@
 
                     <!-- === TAB 2: TO-DO & REMINDER (logic untouched) === -->
                     <Grid x:Name="PanelTodo" Grid.Row="1" Visibility="Collapsed">
+                        <Grid.RenderTransform>
+                            <TranslateTransform x:Name="TransTodo" X="0"/>
+                        </Grid.RenderTransform>
                         <Grid.RowDefinitions>
                             <RowDefinition Height="Auto"/>
                             <RowDefinition Height="Auto"/>
@@ -681,6 +687,9 @@
 
                     <!-- === TAB 3: ASK AI (GEMINI) === -->
                     <Grid x:Name="PanelAi" Grid.Row="1" Visibility="Collapsed">
+                        <Grid.RenderTransform>
+                            <TranslateTransform x:Name="TransAi" X="0"/>
+                        </Grid.RenderTransform>
                         <Grid.RowDefinitions>
                             <RowDefinition Height="*"/>
                             <RowDefinition Height="Auto"/>
@@ -796,6 +805,9 @@
 
                     <!-- === TAB 4: SISTEM & PENGATURAN === -->
                     <ScrollViewer x:Name="PanelSystem" Grid.Row="1" VerticalScrollBarVisibility="Auto" Visibility="Collapsed">
+                        <ScrollViewer.RenderTransform>
+                            <TranslateTransform x:Name="TransSystem" X="0"/>
+                        </ScrollViewer.RenderTransform>
                         <StackPanel>
                             <!-- System Status Strip -->
                             <Grid Margin="0,0,0,8">
@@ -898,6 +910,8 @@
                                               Content="Perbesar otomatis saat hover" Margin="0,0,0,4"/>
                                     <CheckBox x:Name="ChkAlwaysOnTop" Style="{StaticResource ToggleSwitchStyle}"
                                               Content="Selalu di atas (Always on Top)" Margin="0,0,0,4"/>
+                                    <CheckBox x:Name="ChkShowLyrics" Style="{StaticResource ToggleSwitchStyle}"
+                                              Content="Tampilkan lirik sinkron" Margin="0,0,0,4"/>
                                     <CheckBox x:Name="ChkShowHud" Style="{StaticResource ToggleSwitchStyle}"
                                               Content="HUD volume, brightness, caps, mic, baterai" Margin="0,0,0,4"/>
                                     <CheckBox x:Name="ChkHideWinOsd" Style="{StaticResource ToggleSwitchStyle}"

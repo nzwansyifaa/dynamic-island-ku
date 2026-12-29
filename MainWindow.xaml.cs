@@ -32,6 +32,8 @@ public partial class MainWindow : Window
         Expanded
     }
 
+    private const double CompactMinWidth = 176;
+    private const double CompactMaxWidth = 580;
     private const double ExpandedWidth = 420;
     private const double ExpandedHeight = 304;
     private const string DefaultModel = "gemini-3.5-flash-lite";
@@ -72,6 +74,8 @@ public partial class MainWindow : Window
     private int _scrollDeltaAccum;
     private long _lastScrollEventMs;
     private long _lastTabSwitchMs;
+    private int _pendingTabDirection;
+    private int _lastTabIndex;
 
     public MainWindow()
     {
@@ -81,7 +85,7 @@ public partial class MainWindow : Window
         _mediaService = new MediaService(Dispatcher);
         _lyricsService = new LyricsService(_settingsService.AppDataFolder);
         _systemService = new SystemStatusService(Dispatcher);
-        _hardwareHudService = new HardwareHudService(Dispatcher);
+        _hardwareHudService = new HardwareHudService(Dispatcher, _settingsService.AppDataFolder);
         _windowsOsdService = new WindowsOsdService(Dispatcher);
         _notificationService = new NotificationService(Dispatcher);
         _todoService = new TodoService(_settingsService.AppDataFolder, Dispatcher);
@@ -142,6 +146,7 @@ public partial class MainWindow : Window
             }
         };
 
+        _lyricsService.SetEnabled(_settingsService.Settings.ShowLyrics);
         BuildEqualizerStoryboard();
         BuildTrayIcon();
         LoadSettingsIntoUI();
@@ -281,6 +286,8 @@ public partial class MainWindow : Window
     {
         var s = _settingsService.Settings;
         _windowsOsdService.SetEnabled(s.HideWindowsOsd);
+        _lyricsService.SetEnabled(s.ShowLyrics);
+        MediaLyricBorder.Visibility = s.ShowLyrics ? Visibility.Visible : Visibility.Collapsed;
 
         if (s.TakeoverNotifications)
         {
@@ -472,22 +479,58 @@ public partial class MainWindow : Window
     private double GetCompactWidth()
     {
         var media = _mediaService.CurrentMedia;
-        if (media.HasSession && media.IsPlaying && !string.IsNullOrWhiteSpace(CompactLyricText.Text))
+        bool showLyric = _settingsService.Settings.ShowLyrics
+                         && media.HasSession
+                         && media.IsPlaying
+                         && !string.IsNullOrWhiteSpace(CompactLyricText.Text);
+
+        if (showLyric)
         {
-            double w = 316;
-            if (!_systemService.Current.HasBattery) w -= 52;
-            return Math.Clamp(w, 220, 340);
+            double textWidth = MeasureCompactTextWidth(CompactLyricText.Text);
+            double leftChrome = 12 + 28; // margin + art/eq + gap
+            double rightChrome = _systemService.Current.HasBattery ? 68 : 14;
+            double desired = leftChrome + textWidth + rightChrome + 16;
+            return Math.Clamp(desired, 220, CompactMaxWidth);
         }
 
-        double baseW = 176;
+        double baseW = CompactMinWidth;
         if (media.HasSession) baseW += 28;
         if (!_systemService.Current.HasBattery) baseW -= 52;
         return Math.Max(140, baseW);
     }
 
+    private double MeasureCompactTextWidth(string text)
+    {
+        try
+        {
+            var dpi = VisualTreeHelper.GetDpi(this);
+            var typeface = new Typeface(
+                CompactLyricText.FontFamily,
+                CompactLyricText.FontStyle,
+                CompactLyricText.FontWeight,
+                CompactLyricText.FontStretch);
+            var formatted = new FormattedText(
+                text,
+                CultureInfo.CurrentUICulture,
+                System.Windows.FlowDirection.LeftToRight,
+                typeface,
+                CompactLyricText.FontSize,
+                System.Windows.Media.Brushes.White,
+                dpi.PixelsPerDip);
+            return formatted.WidthIncludingTrailingWhitespace;
+        }
+        catch
+        {
+            return text.Length * 6.5;
+        }
+    }
+
     private void TransitionTo(IslandState nextState)
     {
         _state = nextState;
+
+        bool isHardwareHud = nextState is IslandState.VolumeHud or IslandState.BrightnessHud;
+        _windowsOsdService.SetHudActive(isHardwareHud);
 
         if (nextState is IslandState.Compact or IslandState.Expanded)
         {
@@ -619,8 +662,8 @@ public partial class MainWindow : Window
         }
     }
 
-    // Touchpad-safe accumulated delta + threshold + 260ms cooldown
-    private void IslandBorder_PreviewMouseWheel(object sender, MouseWheelEventArgs e)
+    // Scroll wheel tab switching ONLY inside the top tab bar (content areas scroll naturally)
+    private void TabBarGrid_PreviewMouseWheel(object sender, MouseWheelEventArgs e)
     {
         if (_state != IslandState.Expanded) return;
 
@@ -631,7 +674,6 @@ public partial class MainWindow : Window
         }
         _lastScrollEventMs = now;
 
-        // Direction flip resets accumulator
         if ((_scrollDeltaAccum > 0 && e.Delta < 0) || (_scrollDeltaAccum < 0 && e.Delta > 0))
         {
             _scrollDeltaAccum = 0;
@@ -683,6 +725,7 @@ public partial class MainWindow : Window
 
     private void StepTab(int delta)
     {
+        _pendingTabDirection = delta >= 0 ? 1 : -1;
         int next = (GetCurrentTabIndex() + delta + 4) % 4;
         SelectTabIndex(next);
     }
@@ -746,6 +789,21 @@ public partial class MainWindow : Window
     private void UpdateLyricUI(string line)
     {
         var media = _mediaService.CurrentMedia;
+        bool enabled = _settingsService.Settings.ShowLyrics;
+        MediaLyricBorder.Visibility = enabled ? Visibility.Visible : Visibility.Collapsed;
+
+        if (!enabled)
+        {
+            CompactLyricText.Text = string.Empty;
+            CompactLyricText.Visibility = Visibility.Collapsed;
+            CompactClockText.Visibility = Visibility.Visible;
+            if (_state == IslandState.Compact)
+            {
+                AnimateIslandSize(GetCompactWidth(), 38, false);
+            }
+            return;
+        }
+
         string display = !string.IsNullOrWhiteSpace(line)
             ? line
             : media.HasSession ? media.Title : "Tidak ada lirik";
@@ -759,7 +817,15 @@ public partial class MainWindow : Window
 
         if (_state == IslandState.Compact)
         {
-            AnimateIslandSize(GetCompactWidth(), 38, false);
+            var widthAnim = new DoubleAnimation(GetCompactWidth(), TimeSpan.FromMilliseconds(280))
+            {
+                EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut }
+            };
+            IslandBorder.BeginAnimation(WidthProperty, widthAnim);
+            IslandBorder.BeginAnimation(HeightProperty, new DoubleAnimation(38, TimeSpan.FromMilliseconds(220))
+            {
+                EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut }
+            });
         }
     }
 
@@ -915,13 +981,43 @@ public partial class MainWindow : Window
     {
         if (PanelMedia is null || PanelTodo is null || PanelAi is null || PanelSystem is null) return;
 
-        PanelMedia.Visibility = TabMedia.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
-        PanelTodo.Visibility = TabTodo.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
-        PanelAi.Visibility = TabAi.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
-        PanelSystem.Visibility = TabSystem.IsChecked == true ? Visibility.Visible : Visibility.Collapsed;
+        int nextIndex = GetCurrentTabIndex();
+        int direction = _pendingTabDirection != 0
+            ? _pendingTabDirection
+            : nextIndex >= _lastTabIndex ? 1 : -1;
+        _pendingTabDirection = 0;
+        _lastTabIndex = nextIndex;
 
-        if (TabAi.IsChecked == true) UpdateAiKeyUI();
-        if (TabSystem.IsChecked == true) LoadSettingsIntoUI();
+        PanelMedia.Visibility = nextIndex == 0 ? Visibility.Visible : Visibility.Collapsed;
+        PanelTodo.Visibility = nextIndex == 1 ? Visibility.Visible : Visibility.Collapsed;
+        PanelAi.Visibility = nextIndex == 2 ? Visibility.Visible : Visibility.Collapsed;
+        PanelSystem.Visibility = nextIndex == 3 ? Visibility.Visible : Visibility.Collapsed;
+
+        UIElement activePanel = nextIndex switch
+        {
+            1 => PanelTodo,
+            2 => PanelAi,
+            3 => PanelSystem,
+            _ => PanelMedia
+        };
+        TranslateTransform activeTransform = nextIndex switch
+        {
+            1 => TransTodo,
+            2 => TransAi,
+            3 => TransSystem,
+            _ => TransMedia
+        };
+
+        var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
+        activeTransform.BeginAnimation(
+            TranslateTransform.XProperty,
+            new DoubleAnimation(direction * 26.0, 0.0, TimeSpan.FromMilliseconds(220)) { EasingFunction = ease });
+        activePanel.BeginAnimation(
+            OpacityProperty,
+            new DoubleAnimation(0.0, 1.0, TimeSpan.FromMilliseconds(220)) { EasingFunction = ease });
+
+        if (nextIndex == 2) UpdateAiKeyUI();
+        if (nextIndex == 3) LoadSettingsIntoUI();
     }
 
     private void PinButton_Click(object sender, RoutedEventArgs e)
@@ -1207,6 +1303,7 @@ public partial class MainWindow : Window
 
         ChkExpandOnHover.IsChecked = s.ExpandOnHover;
         ChkAlwaysOnTop.IsChecked = s.AlwaysOnTop;
+        ChkShowLyrics.IsChecked = s.ShowLyrics;
         ChkShowHud.IsChecked = s.ShowVolumeHud && s.ShowPowerHud;
         ChkHideWinOsd.IsChecked = s.HideWindowsOsd;
         ChkTakeoverNotif.IsChecked = s.TakeoverNotifications;
@@ -1226,6 +1323,7 @@ public partial class MainWindow : Window
         s.GeminiModel = string.IsNullOrWhiteSpace(ModelNameBox.Text) ? DefaultModel : ModelNameBox.Text.Trim();
         s.ExpandOnHover = ChkExpandOnHover.IsChecked == true;
         s.AlwaysOnTop = ChkAlwaysOnTop.IsChecked == true;
+        s.ShowLyrics = ChkShowLyrics.IsChecked == true;
         s.ShowVolumeHud = ChkShowHud.IsChecked == true;
         s.ShowPowerHud = ChkShowHud.IsChecked == true;
         s.HideWindowsOsd = ChkHideWinOsd.IsChecked == true;
@@ -1235,6 +1333,7 @@ public partial class MainWindow : Window
 
         ApplyTopmostSetting();
         ApplyOsdAndNotificationSettings();
+        UpdateCompactMediaUI();
         LoadSettingsIntoUI();
         UpdateAiKeyUI();
 
